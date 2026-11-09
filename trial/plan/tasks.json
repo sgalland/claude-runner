@@ -1,0 +1,75 @@
+{
+  "plan_id": "runner-trial-1",
+  "base_branch": "main",
+  "defaults": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "max_model": "claude-opus-5-5",
+    "max_effort": "high",
+    "max_attempts": 2,
+    "max_budget_usd": 6,
+    "timeout_minutes": 60,
+    "verify_timeout_minutes": 60,
+    "fixups": 1,
+    "review": false,
+    "permission_mode": "auto",
+    "setup": [
+      "cmake --preset linux-debug",
+      "cmake --build --preset linux-debug -j \"$(nproc)\""
+    ],
+    "verify": []
+  },
+  "tasks": [
+    {
+      "id": "T01",
+      "title": "Unit tests for the command-line parser",
+      "model": "claude-sonnet-5-5",
+      "effort": "medium",
+      "context_files": [
+        "src/app/cli.h",
+        "src/app/cli.cpp",
+        "src/core/error.h",
+        "tests/CMakeLists.txt",
+        "tests/unit/test_navigation.cpp"
+      ],
+      "instructions": "Add tests/unit/test_cli.cpp with Catch2 v3 test cases for af::app::ParseCommandLine (SPEC D4), and add the file to the af_tests source list in tests/CMakeLists.txt. Do not change anything under src/. Cover: the defaults with no arguments; --size with a valid WxH; --size with a missing 'x' and with an out-of-range value (both throw af::Error); --scale; --keys splitting 'Tab,,Shift+Tab' into two keys; repeated --run-command and --step keeping their order; --help and -h; an unknown option throwing af::Error; an option missing its value throwing af::Error. Build argv as a small array of const char* in each test.",
+      "acceptance": [
+        "tests/unit/test_cli.cpp exists, every test case is tagged [cli], and it is listed in tests/CMakeLists.txt",
+        "Every behaviour listed in the instructions has at least one assertion",
+        "No file outside the two allowed files changed"
+      ],
+      "verify": [
+        "python3 \"$CLAUDE_RUNNER_HOME/bin/contain.py\" --allow tests/unit/test_cli.cpp --allow tests/CMakeLists.txt --max-files 2 --max-new-files 1 --max-added-lines 300",
+        "tools/ci/check.sh --quick",
+        "build/linux-debug/tests/af_tests \"[cli]\""
+      ]
+    },
+    {
+      "id": "T02",
+      "title": "Add a --version option",
+      "depends_on": ["T01"],
+      "model": "claude-sonnet-5-5",
+      "effort": "medium",
+      "context_files": [
+        "src/app/cli.h",
+        "src/app/cli.cpp",
+        "src/app/main.cpp",
+        "src/CMakeLists.txt",
+        "tests/unit/test_cli.cpp"
+      ],
+      "instructions": "Users and bug reports need to know which build of Asset Foundry is running. Add a --version option following SPEC D1-D3: pass the CMake project version to af_app as AF_VERSION, add `bool version` to CliOptions, parse --version, and make main print exactly 'Asset Foundry <version>' and return 0 before SDL or graphics start. Make sure users can discover the new option. Add [cli] test cases for parsing --version to tests/unit/test_cli.cpp.",
+      "acceptance": [
+        "asset-foundry --version prints exactly 'Asset Foundry 0.0.1' (the CMake project version) and exits 0 with no display available",
+        "--version appears in the --help text",
+        "Parsing --version is covered by a [cli] test",
+        "No file outside the allowed files changed"
+      ],
+      "verify": [
+        "python3 \"$CLAUDE_RUNNER_HOME/bin/contain.py\" --allow src/app/cli.h --allow src/app/cli.cpp --allow src/app/main.cpp --allow src/CMakeLists.txt --allow tests/unit/test_cli.cpp --max-files 5 --max-new-files 0 --max-added-lines 150",
+        "tools/ci/check.sh --quick",
+        "build/linux-debug/tests/af_tests \"[cli]\"",
+        "out=\"$(env -u DISPLAY -u WAYLAND_DISPLAY build/linux-debug/src/asset-foundry --version)\" && printf '%s\\n' \"$out\" | grep -Eqx 'Asset Foundry [0-9]+\\.[0-9]+\\.[0-9]+'"
+      ]
+    }
+  ]
+}
