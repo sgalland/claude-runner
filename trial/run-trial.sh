@@ -18,6 +18,7 @@ MIN_CLAUDE=2.1.259
 MIN_FREE_GB=50
 MAX_TOTAL_USD=15 # autopilot's client-side estimate; a usage brake, not a bill
 export CLAUDE_RUNNER_HOME="$RUNNER_HOME" # contain.py is found through this in the verify commands
+export CLAUDE_RUNNER_DATA="$DATA"        # the plan's setup keeps a shared dependency cache under it
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
@@ -85,8 +86,8 @@ say "Running the plan. This can take an hour or more; you can leave it."
 kb_before="$(du -sk "$work" | cut -f1)"
 started="$(date +%s)"
 set +e
-python3 "$autopilot/autopilot.py" run "$plan/tasks.json" --max-total-usd "$MAX_TOTAL_USD"
-rc=$?
+python3 "$autopilot/autopilot.py" run "$plan/tasks.json" --max-total-usd "$MAX_TOTAL_USD" 2>&1 | tee "$DATA/last-run.log"
+rc=${PIPESTATUS[0]}
 set -e
 minutes=$(( ($(date +%s) - started) / 60 ))
 
@@ -101,7 +102,11 @@ results="$worktree/.autopilot/$PLAN_ID/results"
 mkdir -p "$results"
 cp "$plan/run/REPORT.md" "$plan/run/state.json" "$plan/run/autopilot.log" "$results/" 2>/dev/null || true
 [ -f "$plan/run/live.log" ] && tail -n 5000 "$plan/run/live.log" > "$results/live-tail.log"
+tail -n 3000 "$DATA/last-run.log" > "$results/run-output.log"
+# Full worker sessions, including each verify failure; compressed because they can be large.
+[ -d "$plan/run/logs" ] && tar -czf "$results/session-logs.tar.gz" -C "$plan/run" logs
 {
+    [ "$rc" = 0 ] || echo "THE RUN STOPPED EARLY (exit $rc); see run-output.log. A failed setup step means the baseline gate is red."
     echo "trial: $PLAN_ID"
     echo "autopilot exit code: $rc"
     echo "wall time: $minutes min"

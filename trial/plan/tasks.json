@@ -14,8 +14,9 @@
     "review": false,
     "permission_mode": "auto",
     "setup": [
-      "cmake --preset linux-debug",
-      "cmake --build --preset linux-debug -j \"$(nproc)\""
+      "cmake --preset linux-debug -DFETCHCONTENT_BASE_DIR=\"$CLAUDE_RUNNER_DATA/cache/asset-foundry-deps\"",
+      "cmake --build --preset linux-debug -j \"$(nproc)\"",
+      "tools/ci/check.sh --quick"
     ],
     "verify": []
   },
@@ -47,7 +48,9 @@
     {
       "id": "T02",
       "title": "Add a --version option",
-      "depends_on": ["T01"],
+      "depends_on": [
+        "T01"
+      ],
       "model": "claude-sonnet-5-5",
       "effort": "medium",
       "context_files": [
