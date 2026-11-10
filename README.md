@@ -4,26 +4,47 @@ A small runner that executes approved plans unattended on Sean's own machine, on
 
 The design and its limits are in the spec, [Local Agentic Runner](https://claude.ai/artifact/U7GKTVMVUGeuN4Bcr2nkDJ). The rule that matters most: **runs never modify this repository.** Only Sean changes it.
 
-## Status
-
-Trial. Only the containment check and the first trial exist. The watcher, control files, evidence branch and status reporting come after the trial passes.
-
-## Layout
-
-| Path | What it is |
-| --- | --- |
-| `bin/contain.py` | Containment check, run as a verify command after every task: file allowlist, diff and markdown budgets, disk floor and worktree cap |
-| `tests/test_contain.py` | Its tests: `python3 -m unittest discover -s tests` |
-| `trial/run-trial.sh` | Runner trial 1: installs autopilot at a reviewed commit, runs a two-task plan on a separate clone of asset-foundry, pushes the result branch |
-| `trial/plan/` | The trial plan (`SPEC.md`, `tasks.json`) |
-
-## Running the trial
+## Install
 
 From any shell, including fish:
 
 ```
 git clone https://github.com/sgalland/claude-runner ~/claude-runner
-bash ~/claude-runner/trial/run-trial.sh
+bash ~/claude-runner/install.sh
 ```
 
-Everything it creates lives under `~/.local/share/claude-runner`. Your `~/Projects` checkouts are not touched. Rerunning resumes an interrupted trial; `--reset` starts over.
+This writes `~/.config/claude-runner/config.toml` (the projects to poll) and a systemd user timer that runs `bin/runner.py poll` every 5 minutes. After `git pull`, run `install.sh` again. `install.sh --uninstall` removes the timer.
+
+## How a project talks to the runner
+
+Everything goes through the project's repo on GitHub. On its main branch, chat commits:
+
+| File | Meaning |
+| --- | --- |
+| `.autopilot/<plan>/SPEC.md`, `tasks.json` | The plan, in autopilot's format |
+| `.runner/ready` | The plan id to run. Every new commit to this file is a new go signal; a new signal for the same plan retries its blocked and failed tasks |
+| `.runner/pause` | While present, nothing starts, and a running plan stops after saving its state; removing it resumes |
+| `.runner/cancel` | A plan id to drop, stopping it if it is running |
+| `.runner/evidence.sh` | Optional. Called as `bash evidence.sh OUT_DIR` in the work tree after a finished run; files it writes become evidence. The main branch's copy is used, so a run cannot change it |
+
+The runner pushes, never to main:
+
+| Branch | Contents |
+| --- | --- |
+| `autopilot/<plan>` | The committed work, one commit per passing task |
+| `runner/status` | `status.json` (state, tasks, heartbeat, warnings) and `REPORT.md`; a single commit, replaced on every update |
+| `evidence/<plan>` | Evidence files, the report and the final status; the newest 5 per project are kept |
+
+Before each run it checks: no `ANTHROPIC_API_KEY`, Claude Code 2.1.259 or newer and logged in, and 50 GB free. A plan without review turned on runs, with a warning in its status.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `bin/runner.py` | The runner: `poll` (one cycle) and `status` |
+| `bin/contain.py` | Containment check, run as a verify command after every task |
+| `install.sh` | Installs the config and the systemd timer |
+| `tests/` | `python3 -m unittest discover -s tests`: containment checks, and full poll cycles against a local bare repo with stand-ins for Claude and autopilot |
+| `trial/` | `run-trial.sh <trial>` runs one plan by hand; `sandbox/` passed on 2026-11-10 |
+
+Local state: `~/.local/state/claude-runner/` (one JSON file per project, `runner.log`). Clones and work trees: `~/.local/share/claude-runner/work/`.

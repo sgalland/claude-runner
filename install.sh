@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Install the runner for the current user: a config file and a systemd user timer that polls every 5 minutes.
+#   bash ~/claude-runner/install.sh               install, or update after a `git pull`
+#   bash ~/claude-runner/install.sh --uninstall   stop and remove the timer (config and data are kept)
+set -euo pipefail
+home="$(cd "$(dirname "$0")" && pwd)"
+units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/claude-runner/config.toml"
+die() { printf 'STOPPED: %s\n' "$*" >&2; exit 1; }
+
+if [ "${1:-}" = "--uninstall" ]; then
+    systemctl --user disable --now claude-runner.timer 2>/dev/null || true
+    rm -f "$units/claude-runner.timer" "$units/claude-runner.service"
+    systemctl --user daemon-reload
+    echo "Timer removed. Config ($config) and data (~/.local/share/claude-runner) were kept."
+    exit 0
+fi
+
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || die "Python 3.11 or newer is needed."
+claude="$(command -v claude)" || die "claude is not on PATH."
+git_bin="$(command -v git)" || die "git is not on PATH."
+service_path="$(dirname "$claude"):$(dirname "$git_bin"):/usr/local/bin:/usr/bin:/bin"
+
+mkdir -p "$(dirname "$config")" "$units"
+if [ ! -f "$config" ]; then
+    cat > "$config" <<'EOF'
+# claude-runner settings. Projects are polled in this order; one plan runs at a time.
+min_free_gb = 50      # refuse to start below this much free disk
+max_total_usd = 15    # autopilot's usage estimate per run; a brake, not a bill
+heartbeat_minutes = 3 # status push and pause/cancel check while a plan runs
+evidence_keep = 5     # evidence branches kept per project
+
+[[projects]]
+url = "https://github.com/sgalland/runner-sandbox"
+EOF
+    echo "Wrote $config"
+fi
+
+cat > "$units/claude-runner.service" <<EOF
+[Unit]
+Description=claude-runner: run plans marked ready in project repos
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/bin/env python3 $home/bin/runner.py poll
+Environment=PATH=$service_path
+TimeoutStartSec=infinity
+Nice=10
+EOF
+cat > "$units/claude-runner.timer" <<'EOF'
+[Unit]
+Description=Poll project repos for plans every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl --user daemon-reload
+systemctl --user enable --now claude-runner.timer
+
+echo "Checking that the service can reach GitHub with your credentials..."
+url="$(python3 -c "import tomllib,sys; c=tomllib.load(open(sys.argv[1],'rb')); print(c['projects'][0]['url'])" "$config")"
+if systemd-run --user --wait --collect --pipe --quiet -p "Environment=PATH=$service_path" \
+    git ls-remote --heads "$url" >/dev/null 2>&1; then
+    echo "  ok: $url"
+else
+    echo "  FAILED: the service could not read $url. Check your git credential helper works outside a terminal."
+fi
+
+if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]; then
+    echo
+    echo "One more step so runs continue after you log out or reboot:"
+    echo "  loginctl enable-linger"
+fi
+echo
+echo "Installed. Next poll: $(systemctl --user list-timers claude-runner.timer --no-legend | awk '{print $1, $2, $3}')"
+echo "Status: python3 $home/bin/runner.py status    Log: ~/.local/state/claude-runner/runner.log"
