@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runner trials (spec: "Trial plan"). Run one while you are at the machine:
-#   bash ~/claude-runner/trial/run-trial.sh sandbox            start, or resume an interrupted trial
-#   bash ~/claude-runner/trial/run-trial.sh sandbox --reset    throw the previous trial away and start over
+#   bash ~/Projects/claude-runner/trial/run-trial.sh sandbox            start, or resume an interrupted trial
+#   bash ~/Projects/claude-runner/trial/run-trial.sh sandbox --reset    throw the previous trial away and start over
 # Each trial is a folder next to this script holding trial.env (PROJECT_URL, PLAN_ID), SPEC.md and tasks.json.
 #
 # Everything it creates lives under ~/.local/share/claude-runner (autopilot, a separate clone of the

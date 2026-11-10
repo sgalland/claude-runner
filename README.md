@@ -9,8 +9,8 @@ The design and its limits are in the spec, [Local Agentic Runner](https://claude
 From any shell, including fish:
 
 ```
-git clone https://github.com/sgalland/claude-runner ~/claude-runner
-bash ~/claude-runner/install.sh
+git clone https://github.com/sgalland/claude-runner ~/Projects/claude-runner
+bash ~/Projects/claude-runner/install.sh
 ```
 
 This writes `~/.config/claude-runner/config.toml` (the projects to poll) and a systemd user timer that runs `bin/runner.py poll` every 5 minutes. After `git pull`, run `install.sh` again. `install.sh --uninstall` removes the timer.

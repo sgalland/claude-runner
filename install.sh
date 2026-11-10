@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the runner for the current user: a config file and a systemd user timer that polls every 5 minutes.
-#   bash ~/claude-runner/install.sh               install, or update after a `git pull`
-#   bash ~/claude-runner/install.sh --uninstall   stop and remove the timer (config and data are kept)
+#   bash ~/Projects/claude-runner/install.sh               install, or update after a `git pull`
+#   bash ~/Projects/claude-runner/install.sh --uninstall   stop and remove the timer (config and data are kept)
 set -euo pipefail
 home="$(cd "$(dirname "$0")" && pwd)"
 units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
