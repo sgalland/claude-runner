@@ -17,9 +17,13 @@ if [ "${1:-}" = "--uninstall" ]; then
 fi
 
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || die "Python 3.11 or newer is needed."
-claude="$(command -v claude)" || die "claude is not on PATH."
-git_bin="$(command -v git)" || die "git is not on PATH."
-service_path="$(dirname "$claude"):$(dirname "$git_bin"):/usr/local/bin:/usr/bin:/bin"
+command -v claude >/dev/null || die "claude is not on PATH."
+command -v git >/dev/null || die "git is not on PATH."
+# The service gets the PATH of the shell that ran this script (fish's included), so verify and evidence
+# commands find the same tools as in a terminal. Re-run install.sh after adding tool folders.
+service_path="$(printf '%s' "$PATH" | tr ':' '\n' | while read -r dir; do [ -d "$dir" ] && printf '%s:' "$dir"; done)"
+service_path="${service_path%:}"
+unit_escape() { printf '%s' "$1" | sed 's/%/%%/g; s/"/\\"/g'; }
 
 mkdir -p "$(dirname "$config")" "$units"
 if [ ! -f "$config" ]; then
@@ -42,8 +46,8 @@ Description=claude-runner: run plans marked ready in project repos
 
 [Service]
 Type=oneshot
-ExecStart=-/usr/bin/env python3 $home/bin/runner.py poll
-Environment=PATH=$service_path
+ExecStart=-/usr/bin/env python3 "$(unit_escape "$home/bin/runner.py")" poll
+Environment="PATH=$(unit_escape "$service_path")"
 TimeoutStartSec=infinity
 Nice=10
 EOF

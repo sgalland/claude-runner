@@ -43,12 +43,14 @@ FAKE_AUTOPILOT = textwrap.dedent("""\
         time.sleep(plan.get("fake_sleep", 0))
     except KeyboardInterrupt:
         save("pending"); (run / "interrupted").write_text("yes"); sys.exit(130)
+    if plan.get("fake_tamper"):
+        subprocess.run(["git", "config", "remote.origin.push", "refs/heads/autopilot/x:refs/heads/main"], cwd=wt, check=True)
     (wt / "work.txt").write_text(pid + "\\n")
     env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     import os; env = {**os.environ, **env}
     subprocess.run(["git", "add", "-A"], cwd=wt, check=True)
     subprocess.run(["git", "commit", "-qm", "work", "--allow-empty"], cwd=wt, check=True, env=env)
-    save("done")
+    save(plan.get("fake_status", "done"))
     sys.exit(plan.get("fake_exit", 0))
 """)
 
@@ -81,6 +83,7 @@ class RunnerTest(unittest.TestCase):
         runner.DATA, runner.STATE, runner.CONFIG = self.tmp / "data", self.tmp / "state", self.config
         os.environ.pop("ANTHROPIC_API_KEY", None)
         self.addCleanup(self.restore)
+        self.name = runner.Project({"url": str(self.remote)}, runner.DEFAULTS).name
 
     def restore(self):
         runner.DATA, runner.STATE, runner.CONFIG, key = self.saved
@@ -118,7 +121,7 @@ class RunnerTest(unittest.TestCase):
         return json.loads(sh(self.remote, "git", "show", "runner/status:status.json"))
 
     def argv_log(self, plan_id):
-        path = runner.DATA / "work" / "proj" / ".autopilot" / plan_id / "run" / "argv.log"
+        path = runner.DATA / "work" / self.name / ".autopilot" / plan_id / "run" / "argv.log"
         return path.read_text().splitlines() if path.exists() else []
 
     def poll(self):
@@ -177,7 +180,7 @@ class RunnerTest(unittest.TestCase):
         thread.join(timeout=60)
         self.assertFalse(thread.is_alive())
         self.assertEqual(self.status()["state"], "paused")
-        run = runner.DATA / "work" / "proj" / ".autopilot" / "p1" / "run"
+        run = runner.DATA / "work" / self.name / ".autopilot" / "p1" / "run"
         self.assertTrue((run / "interrupted").exists())
         tasks = json.loads(Path(self.seed, ".autopilot/p1/tasks.json").read_text())
         tasks["fake_sleep"] = 0
@@ -225,7 +228,53 @@ class RunnerTest(unittest.TestCase):
     def test_missing_plan_files_reported(self):
         self.commit({".runner/ready": "nope\n"})
         self.poll()
-        self.assertIn("no plan", self.status()["message"])
+        self.assertIn("cannot use .autopilot/nope/tasks.json", self.status()["message"])
+
+    def test_plan_id_must_match_tasks_json(self):
+        self.plan("p1")
+        self.commit({".runner/ready": "p2\n", ".autopilot/p2/tasks.json": '{"plan_id": "p1", "tasks": []}'})
+        self.poll()
+        self.assertIn("plan_id 'p1'", self.status()["message"])
+
+    def test_unsafe_plan_id_refused(self):
+        self.commit({".runner/ready": "x:main\n"})
+        main_before = sh(self.remote, "git", "rev-parse", "main")
+        self.poll()
+        self.assertIn("plan ids may use only", self.status()["message"])
+        self.assertEqual(sh(self.remote, "git", "rev-parse", "main"), main_before)
+
+    def test_tampering_with_git_config_blocks_publishing(self):
+        self.plan("p1", fake_tamper=True)
+        main_before = sh(self.remote, "git", "rev-parse", "main")
+        self.poll()
+        status = self.status()
+        self.assertEqual(status["state"], "error")
+        self.assertIn("nothing was published", status["message"])
+        self.assertNotIn("autopilot/p1", self.branches())
+        self.assertEqual(sh(self.remote, "git", "rev-parse", "main"), main_before)
+
+    def test_blocked_task_needs_you_and_keeps_evidence(self):
+        self.plan("p1", fake_status="blocked")
+        self.poll()
+        self.assertEqual(self.status()["state"], "needs-you")
+        self.assertIn("evidence/p1", self.branches())
+        self.poll()
+        self.assertEqual(len(self.argv_log("p1")), 1)
+
+    def test_pending_tasks_left_is_stopped(self):
+        self.plan("p1", fake_status="pending")
+        self.poll()
+        self.assertEqual(self.status()["state"], "stopped")
+
+    def test_evidence_with_background_process_and_bad_bytes(self):
+        self.commit({".runner/evidence.sh": 'printf "\\377\\n"; sleep 300 & echo shot > "$1/shot.txt"\n'})
+        self.plan("p1")
+        started = time.time()
+        self.poll()
+        self.assertLess(time.time() - started, 60)
+        self.assertEqual(self.status()["evidence"], "evidence/p1")
+        self.assertEqual(sh(self.remote, "git", "show", "evidence/p1:shot.txt"), "shot")
+        self.assertEqual(json.loads((runner.STATE / f"{self.name}.json").read_text())["result"], "finished")
 
     def test_old_evidence_pruned(self):
         self.write_config(evidence_keep=2)
@@ -240,8 +289,8 @@ class RunnerTest(unittest.TestCase):
         for plan_id in ("p1", "p2"):
             self.plan(plan_id)
             self.poll()
-        worktrees = sorted(p.name for p in (runner.DATA / "work").glob("proj.autopilot-*"))
-        self.assertEqual(worktrees, ["proj.autopilot-p2"])
+        worktrees = sorted(p.name for p in (runner.DATA / "work").glob(f"{self.name}.autopilot-*"))
+        self.assertEqual(worktrees, [f"{self.name}.autopilot-p2"])
 
     def test_second_poll_waits_for_the_lock(self):
         runner.STATE.mkdir(parents=True, exist_ok=True)
