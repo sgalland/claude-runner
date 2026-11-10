@@ -54,3 +54,34 @@ Local state: `~/.local/state/claude-runner/` (one JSON file per project, `runner
 ## Run results
 
 `status.json`'s `state` is one of: `running`, `finished` (every task done), `needs-you` (a task is blocked or failed: answer it in the plan and send a new signal), `stopped` (tasks left pending, usually the usage budget: send a new signal to continue), `paused`, `cancelled`, `refused` (a preflight check failed; retried every poll), or `error`.
+
+## Running as a separate Linux user
+
+Agents then cannot read your own files (SSH keys, Kaggle and browser credentials), because your home folder is closed to other users. Steps, from your normal account (fish works for every line):
+
+1. Create the user and keep its services running without a login:
+   ```
+   sudo useradd --create-home --shell /bin/bash claude-runner
+   sudo loginctl enable-linger claude-runner
+   ```
+2. Open a shell as that user with a working systemd user session (`sudo -iu` lacks one):
+   ```
+   sudo machinectl shell claude-runner@
+   ```
+3. In that shell, give it Claude Code (if `claude` lives under your home folder, install it again for this user the same way you did for yourself), then log in with your subscription: run `claude` and use `/login`.
+4. Create a fine-grained GitHub token limited to `claude-runner`, `runner-sandbox` and the project repos, with *Contents: Read and write*. Store it for this user only:
+   ```
+   git config --global credential.helper store
+   printf 'protocol=https\nhost=github.com\nusername=sgalland\npassword=%s\n' 'PASTE-TOKEN' | git credential approve
+   ```
+5. Install the runner as this user:
+   ```
+   git clone https://github.com/sgalland/claude-runner ~/Projects/claude-runner
+   bash ~/Projects/claude-runner/install.sh
+   ```
+6. Back in your own account, remove your copy of the timer so only one runner polls:
+   ```
+   bash ~/Projects/claude-runner/install.sh --uninstall
+   ```
+
+The new user starts with no memory of past runs, so it runs the current ready plan of each project once more; for the sandbox that doubles as the check that the setup works. GitHub branch protection needs GitHub Pro for private repos, so on the free plan nothing on GitHub's side stops a push to `main`: the runner only ever pushes `autopilot/*`, `runner/status` and `evidence/*`, and the token is limited to the repos above.
