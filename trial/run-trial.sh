@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Runner trial 1 (spec: "Trial plan"). Run it once while you are at the machine:
-#   bash ~/claude-runner/trial/run-trial.sh            start, or resume an interrupted trial
-#   bash ~/claude-runner/trial/run-trial.sh --reset    throw the previous trial away and start over
+# Runner trials (spec: "Trial plan"). Run one while you are at the machine:
+#   bash ~/claude-runner/trial/run-trial.sh sandbox            start, or resume an interrupted trial
+#   bash ~/claude-runner/trial/run-trial.sh sandbox --reset    throw the previous trial away and start over
+# Each trial is a folder next to this script holding trial.env (PROJECT_URL, PLAN_ID), SPEC.md and tasks.json.
 #
-# Everything it creates lives under ~/.local/share/claude-runner (autopilot, a separate clone of
-# asset-foundry, the trial worktree). Your own ~/Projects checkout is never touched.
+# Everything it creates lives under ~/.local/share/claude-runner (autopilot, a separate clone of the
+# project, the trial worktree). Your own ~/Projects checkouts are never touched.
 # Ctrl+C is safe: rerunning resumes where it stopped.
 set -euo pipefail
 
@@ -12,8 +13,6 @@ RUNNER_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA="${CLAUDE_RUNNER_DATA:-$HOME/.local/share/claude-runner}"
 AUTOPILOT_URL=https://github.com/Timothy1102/claude-autopilot
 AUTOPILOT_COMMIT=76e34db2c030718818adc23dad8c65cefeab9b9c # reviewed 2026-11-09
-PROJECT_URL=https://github.com/sgalland/asset-foundry
-PLAN_ID=runner-trial-1
 MIN_CLAUDE=2.1.259
 MIN_FREE_GB=50
 MAX_TOTAL_USD=15 # autopilot's client-side estimate; a usage brake, not a bill
@@ -23,12 +22,21 @@ export CLAUDE_RUNNER_DATA="$DATA"        # the plan's setup keeps a shared depen
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
 
+usage="usage: run-trial.sh <trial> [--reset]   (trials: $(find "$RUNNER_HOME/trial" -mindepth 2 -maxdepth 2 -name trial.env -printf "%h\n" | xargs -n1 basename | sort | tr '\n' ' '))"
+trial="${1:-}"
+trial_dir="$RUNNER_HOME/trial/$trial"
+[ -n "$trial" ] && [ -f "$trial_dir/trial.env" ] || die "$usage"
 reset=0
-case "${1:-}" in
+case "${2:-}" in
     --reset) reset=1 ;;
     "") ;;
-    *) die "usage: run-trial.sh [--reset]" ;;
+    *) die "$usage" ;;
 esac
+PROJECT_URL="" PLAN_ID=""
+# shellcheck source=/dev/null
+. "$trial_dir/trial.env"
+[ -n "$PROJECT_URL" ] && [ -n "$PLAN_ID" ] || die "$trial_dir/trial.env must set PROJECT_URL and PLAN_ID."
+repo_name="$(basename "$PROJECT_URL" .git)"
 
 # --- preflight (spec: Run lifecycle, step 2) ------------------------------------------------------
 say "Preflight"
@@ -57,8 +65,8 @@ python3 "$autopilot/autopilot.py" --version
 
 # --- project clone --------------------------------------------------------------------------------
 work="$DATA/work"
-project="$work/asset-foundry"
-worktree="$work/asset-foundry.autopilot-$PLAN_ID"
+project="$work/$repo_name"
+worktree="$work/$repo_name.autopilot-$PLAN_ID"
 mkdir -p "$work"
 if [ "$reset" = 1 ]; then
     say "Removing the previous trial"
@@ -69,7 +77,7 @@ if [ "$reset" = 1 ]; then
     fi
     rm -rf "$worktree"
 fi
-say "Preparing a separate clone of asset-foundry"
+say "Preparing a separate clone of $repo_name"
 [ -d "$project/.git" ] || git clone -q "$PROJECT_URL" "$project"
 git -C "$project" fetch -q origin
 git -C "$project" checkout -q main
@@ -77,12 +85,12 @@ git -C "$project" merge -q --ff-only origin/main
 
 plan="$project/.autopilot/$PLAN_ID"
 mkdir -p "$plan"
-cp "$RUNNER_HOME/trial/plan/SPEC.md" "$RUNNER_HOME/trial/plan/tasks.json" "$plan/"
+cp "$trial_dir/SPEC.md" "$trial_dir/tasks.json" "$plan/"
 python3 "$autopilot/autopilot.py" validate "$plan/tasks.json"
 python3 "$autopilot/autopilot.py" run "$plan/tasks.json" --dry-run
 
 # --- run ------------------------------------------------------------------------------------------
-say "Running the plan. This can take an hour or more; you can leave it."
+say "Running the $trial plan. You can leave it; Ctrl+C is safe."
 kb_before="$(du -sk "$work" | cut -f1)"
 started="$(date +%s)"
 set +e

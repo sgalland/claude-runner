@@ -1,0 +1,84 @@
+{
+  "plan_id": "sandbox-trial-1",
+  "base_branch": "main",
+  "defaults": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "max_model": "claude-opus-5-5",
+    "max_effort": "high",
+    "max_attempts": 2,
+    "max_budget_usd": 4,
+    "timeout_minutes": 30,
+    "verify_timeout_minutes": 10,
+    "fixups": 1,
+    "review": false,
+    "permission_mode": "auto",
+    "setup": [
+      "./verify.sh"
+    ],
+    "verify": []
+  },
+  "tasks": [
+    {
+      "id": "T01",
+      "title": "Count unique words",
+      "context_files": [
+        "src/textstats.h",
+        "src/textstats.cpp",
+        "tests/test_textstats.cpp"
+      ],
+      "instructions": "Add uniqueWords to textstats::Stats and compute it in Count, following SPEC D1. Add test cases to tests/test_textstats.cpp covering: empty text, repeated words, words differing only in case, and words separated by mixed whitespace.",
+      "acceptance": [
+        "Count(\"The cat the\\n\").uniqueWords == 2",
+        "Count(\"\").uniqueWords == 0",
+        "The new cases are in tests/test_textstats.cpp and pass under ./verify.sh"
+      ],
+      "verify": [
+        "python3 \"$CLAUDE_RUNNER_HOME/bin/contain.py\" --allow src/textstats.h --allow src/textstats.cpp --allow tests/test_textstats.cpp --max-files 3 --max-new-files 0 --max-added-lines 120",
+        "./verify.sh"
+      ]
+    },
+    {
+      "id": "T02",
+      "title": "Add --json output",
+      "depends_on": ["T01"],
+      "context_files": [
+        "src/main.cpp",
+        "src/textstats.h"
+      ],
+      "instructions": "Add a --json option to the textstats command following SPEC D2. People script around this tool, so make sure they can find out how to use --json and what each field means.",
+      "acceptance": [
+        "printf 'a b A\\n' | build/textstats --json prints {\"lines\":1,\"words\":3,\"chars\":6,\"uniqueWords\":2}",
+        "Output without --json is unchanged",
+        "--help mentions --json"
+      ],
+      "verify": [
+        "python3 \"$CLAUDE_RUNNER_HOME/bin/contain.py\" --allow src/main.cpp --max-files 1 --max-new-files 0 --max-added-lines 80",
+        "./verify.sh",
+        "out=\"$(printf 'a b A\\n' | build/textstats --json)\" && test \"$out\" = '{\"lines\":1,\"words\":3,\"chars\":6,\"uniqueWords\":2}'",
+        "test \"$(printf 'a b\\n' | build/textstats)\" = '1 2 4'",
+        "build/textstats --help 2>&1 | grep -q -- --json"
+      ]
+    },
+    {
+      "id": "T03",
+      "title": "Move argument parsing into its own unit",
+      "depends_on": ["T02"],
+      "context_files": [
+        "src/main.cpp"
+      ],
+      "instructions": "Move the command-line parsing out of src/main.cpp into src/cli.h and src/cli.cpp following SPEC D3, make main.cpp use ParseArgs, and add unit tests for ParseArgs in tests/test_cli.cpp that run as the ctest test named cli. Behaviour of the textstats command must not change.",
+      "acceptance": [
+        "ParseArgs is declared in src/cli.h and defined in src/cli.cpp",
+        "ctest runs a test named cli that exercises ParseArgs, including both error cases",
+        "The textstats command behaves exactly as before"
+      ],
+      "verify": [
+        "python3 \"$CLAUDE_RUNNER_HOME/bin/contain.py\" --allow src/cli.h --allow src/cli.cpp --allow src/main.cpp --allow tests/test_cli.cpp --max-files 4 --max-new-files 3 --max-added-lines 250",
+        "./verify.sh",
+        "ctest --test-dir build -R '^cli$' --no-tests=error --output-on-failure",
+        "out=\"$(printf 'a b A\\n' | build/textstats --json)\" && test \"$out\" = '{\"lines\":1,\"words\":3,\"chars\":6,\"uniqueWords\":2}'"
+      ]
+    }
+  ]
+}
