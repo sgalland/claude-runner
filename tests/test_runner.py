@@ -24,7 +24,7 @@ case "$1" in --version) echo "2.1.400 (Claude Code)" ;; *) echo "OK" ;; esac
 # Stands in for autopilot: makes the worktree and branch, commits once, writes state.json and REPORT.md,
 # records its arguments, and honours fake_sleep / fake_exit from the plan.
 FAKE_AUTOPILOT = textwrap.dedent("""\
-    import json, subprocess, sys, time
+    import json, os, subprocess, sys, time
     from pathlib import Path
     tasks = Path(sys.argv[2]); plan = json.loads(tasks.read_text()); pid = plan["plan_id"]
     run = tasks.parent / "run"; run.mkdir(exist_ok=True)
@@ -50,6 +50,7 @@ FAKE_AUTOPILOT = textwrap.dedent("""\
     import os; env = {**os.environ, **env}
     subprocess.run(["git", "add", "-A"], cwd=wt, check=True)
     subprocess.run(["git", "commit", "-qm", "work", "--allow-empty"], cwd=wt, check=True, env=env)
+    (run / "tmpdir.log").write_text(os.environ.get("TMPDIR", "unset"))
     save(plan.get("fake_status", "done"))
     sys.exit(plan.get("fake_exit", 0))
 """)
@@ -275,6 +276,16 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.status()["evidence"], "evidence/p1")
         self.assertEqual(sh(self.remote, "git", "show", "evidence/p1:shot.txt"), "shot")
         self.assertEqual(json.loads((runner.STATE / f"{self.name}.json").read_text())["result"], "finished")
+
+    def test_each_run_gets_a_private_temp_folder(self):
+        self.commit({".runner/evidence.sh": 'echo "$TMPDIR" > "$1/evidence-tmpdir.txt"\n'})
+        self.plan("p1")
+        self.poll()
+        log = runner.DATA / "work" / self.name / ".autopilot" / "p1" / "run" / "tmpdir.log"
+        used = Path(log.read_text())
+        self.assertEqual(used.parent, runner.DATA / "tmp")
+        self.assertEqual(sh(self.remote, "git", "show", "evidence/p1:evidence-tmpdir.txt"), str(used))
+        self.assertFalse(used.exists(), "the run's temp folder is removed afterwards")
 
     def test_old_evidence_pruned(self):
         self.write_config(evidence_keep=2)
