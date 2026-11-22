@@ -301,7 +301,7 @@ def outcome(tasks):
     return "finished" if states and states <= {"done"} else "stopped"
 
 
-def capture_evidence(proj, plan_id, worktree, status, report):
+def capture_evidence(proj, plan_id, worktree, status, report, env=None):
     script = proj.remote_text(".runner/evidence.sh")  # from the control clone: a run cannot rewrite it
     files = {"status.json": json.dumps(status, indent=2).encode() + b"\n"}
     if report.exists():
@@ -314,7 +314,8 @@ def capture_evidence(proj, plan_id, worktree, status, report):
             out.mkdir()
             with open(output, "wb") as output_file:
                 proc = subprocess.Popen(["bash", str(Path(tmp, "evidence.sh")), str(out)], cwd=worktree,
-                                        stdout=output_file, stderr=subprocess.STDOUT, start_new_session=True)
+                                        stdout=output_file, stderr=subprocess.STDOUT, start_new_session=True,
+                                        env=env)
                 try:
                     proc.wait(timeout=1200)
                 except subprocess.TimeoutExpired:
@@ -358,7 +359,13 @@ def run_plan(proj, plan_id, ready_sha, autopilot, retry):
     log(f"{proj.name}: running {plan_id}")
     before = fingerprint(proj)
     run_dir.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "CLAUDE_RUNNER_HOME": str(HOME), "CLAUDE_RUNNER_DATA": str(DATA)}
+    # Each run gets its own temp folder: /tmp is shared between Linux users, and a project's tests that keep
+    # fixed folders there (such as /tmp/af_tests) collide with another user's leftovers. It is emptied before the
+    # run and removed after it, so it cannot grow without bound.
+    run_tmp = DATA / "tmp" / f"{proj.name}-{plan_id}"
+    shutil.rmtree(run_tmp, ignore_errors=True)
+    run_tmp.mkdir(parents=True)
+    env = {**os.environ, "CLAUDE_RUNNER_HOME": str(HOME), "CLAUDE_RUNNER_DATA": str(DATA), "TMPDIR": str(run_tmp)}
     # A new go signal retries blocked and failed tasks (chat answered them); a resume after a pause or a
     # crash only continues. --force-clean: the work tree belongs to the runner, so leftovers are discarded.
     cmd = [sys.executable, str(autopilot), "run", str(tasks), "--force-clean",
@@ -397,10 +404,11 @@ def run_plan(proj, plan_id, ready_sha, autopilot, retry):
     proj.save_state(result=result)  # before evidence: a failure there must not leave the plan "running"
     if result in ("finished", "needs-you") and worktree.exists():
         try:
-            problem = capture_evidence(proj, plan_id, worktree, status, report)
+            problem = capture_evidence(proj, plan_id, worktree, status, report, env)
             status["evidence"] = problem or f"evidence/{plan_id}"
         except Exception as e:  # noqa: BLE001 - evidence is best effort
             status["evidence"] = f"capture failed: {e}"
+    shutil.rmtree(run_tmp, ignore_errors=True)
     for other in proj.work.parent.glob(f"{proj.name}.autopilot-*"):
         if other != worktree:
             git(proj.work, "worktree", "remove", "--force", str(other), check=False)

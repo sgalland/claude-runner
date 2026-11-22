@@ -37,6 +37,8 @@ The runner pushes, never to main:
 
 **What a run can and cannot touch.** Each project has two clones under `~/.local/share/claude-runner`. The control clone talks to GitHub and is the only place the runner reads control files, the evidence script and pushes from; the work clone fetches from the control clone, and the agents work in a work tree beside it. Git hooks are disabled for every runner git call, plan ids are restricted to letters, digits, `.`, `_` and `-` and must match `tasks.json`, and if a run changes the work clone's git config or hooks, or this repository, nothing is published. The remaining limit: agents run as the same Linux user as the runner, so an agent that deliberately edits files outside its work tree could still reach the control clone. The containment check and Claude Code's permission mode make that unlikely, not impossible.
 
+Each run also gets its own temp folder (`TMPDIR`, under `~/.local/share/claude-runner/tmp`), emptied before the run and removed after it, so a project's tests cannot collide with other users' leftovers in the shared `/tmp`.
+
 Before each run it checks: no `ANTHROPIC_API_KEY`, Claude Code 2.1.259 or newer and logged in, and 50 GB free. A plan without review turned on runs, with a warning in its status.
 
 ## Layout
