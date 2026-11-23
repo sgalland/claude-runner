@@ -57,6 +57,19 @@ Local state: `~/.local/state/claude-runner/` (one JSON file per project, `runner
 
 `status.json`'s `state` is one of: `running`, `finished` (every task done), `needs-you` (a task is blocked or failed: answer it in the plan and send a new signal), `stopped` (tasks left pending, usually the usage budget: send a new signal to continue), `paused`, `cancelled`, `refused` (a preflight check failed; retried every poll), or `error`.
 
+## Setting up a machine in one command (Ubuntu or WSL2)
+
+`bootstrap/setup-wsl.sh` does the steps below for Ubuntu, including Ubuntu in WSL2 (systemd must be on). Run it as your own user:
+
+```
+bash ~/Projects/claude-runner/bootstrap/setup-wsl.sh --project https://github.com/sgalland/asset-foundry \
+    --pip "clang-format==18.1.8 clang-tidy==23.1.4" --packages "<apt packages the project needs>"
+```
+
+It installs packages, creates the `claude-runner` user, installs Claude Code for it, stores a GitHub token you type in (never echoed), checks the Claude login, installs the runner and adds each `--project` to the config. Two steps are yours: the Claude login (`/login` as the runner user; the script tells you and stops, then run it again) and the token. Use `--dry-run` to see what it would do. On WSL it ends by printing the PowerShell block that keeps WSL running while you are away. It has been tested only as a dry run so far; the first real run on a clean machine is its test.
+
+`bootstrap/audit-asset-foundry.sh` is the machine-side check that goes with bootstrapping Asset Foundry: run it as the runner user (`sudo machinectl shell claude-runner@ /bin/bash /path/to/audit-asset-foundry.sh --full`).
+
 ## Running as a separate Linux user
 
 Agents then cannot read your own files (SSH keys, Kaggle and browser credentials), because your home folder is closed to other users. Steps, from your normal account (fish works for every line):
