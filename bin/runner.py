@@ -293,6 +293,25 @@ def task_summary(run_dir):
             for tid, t in tasks.items()}
 
 
+def lane_summary(run_dir):
+    """Windows lane results per task (bin/lane.py writes them), newest result per task."""
+    lanes = {}
+    for f in sorted((run_dir / "lanes").glob("windows-*.json")):
+        try:
+            r = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        lanes[r.get("task", f.stem[8:])] = {k: r[k] for k in ("status", "required", "seconds", "message", "build")
+                                            if r.get(k) not in (None, "")}
+    return lanes
+
+
+def lane_warnings(lanes):
+    return [f"Windows lane{'' if r.get('required') else ' (advisory)'}: {task} {r['status']}"
+            + (f" - {r['message']}" if r.get("message") else "")
+            for task, r in sorted(lanes.items()) if r.get("status") not in ("passed", "skipped")]
+
+
 def outcome(tasks):
     """finished: all done. needs-you: something blocked or failed. stopped: tasks left pending (budget or limit)."""
     states = {t.get("status") for t in tasks.values()}
@@ -301,17 +320,28 @@ def outcome(tasks):
     return "finished" if states and states <= {"done"} else "stopped"
 
 
-def capture_evidence(proj, plan_id, worktree, status, report, env=None):
+def capture_evidence(proj, plan_id, worktree, status, report, env=None, run_dir=None):
     script = proj.remote_text(".runner/evidence.sh")  # from the control clone: a run cannot rewrite it
     files = {"status.json": json.dumps(status, indent=2).encode() + b"\n"}
     if report.exists():
         files["REPORT.md"] = report.read_bytes()
+    lane_files = sorted((run_dir / "lanes").glob("windows-*")) if run_dir else []
+    for f in lane_files:  # the Windows lane's results and logs
+        files[f"lane-{f.name}"] = f.read_bytes()[-1024**2:]
     limit = proj.conf["evidence_max_mb"] * 1024**2
     with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp, "out")
+        out.mkdir()
+        if lane_files:  # the plan used the Windows lane: evidence from the Windows side too
+            try:
+                p = subprocess.run([sys.executable, str(HOME / "bin" / "lane.py"), "evidence", "--out", str(out)],
+                                   cwd=worktree, env=env, capture_output=True, timeout=45 * 60)
+                files["lane-evidence-log.txt"] = (p.stdout + p.stderr)[-20000:]
+            except subprocess.TimeoutExpired:
+                files["lane-evidence-log.txt"] = b"lane.py evidence ran over 45 minutes and was stopped\n"
         if script:
             Path(tmp, "evidence.sh").write_text(script)
-            out, output = Path(tmp, "out"), Path(tmp, "output.txt")
-            out.mkdir()
+            output = Path(tmp, "output.txt")
             with open(output, "wb") as output_file:
                 proc = subprocess.Popen(["bash", str(Path(tmp, "evidence.sh")), str(out)], cwd=worktree,
                                         stdout=output_file, stderr=subprocess.STDOUT, start_new_session=True,
@@ -327,12 +357,12 @@ def capture_evidence(proj, plan_id, worktree, status, report, env=None):
                         pass
                     proc.wait()
             files["evidence-log.txt"] = output.read_bytes()[-20000:]
-            for f in sorted(out.iterdir()):
-                if not f.is_file():
-                    continue
-                if sum(len(v) for v in files.values()) + f.stat().st_size > limit:
-                    return f"evidence over {proj.conf['evidence_max_mb']} MB; not pushed"
-                files[f"evidence-{f.name}" if f.name in files else f.name] = f.read_bytes()
+        for f in sorted(out.iterdir()):
+            if not f.is_file():
+                continue
+            if sum(len(v) for v in files.values()) + f.stat().st_size > limit:
+                return f"evidence over {proj.conf['evidence_max_mb']} MB; not pushed"
+            files[f"evidence-{f.name}" if f.name in files else f.name] = f.read_bytes()
     proj.push_files(f"evidence/{plan_id}", files, f"evidence for {plan_id}")
     proj.prune_evidence()
     return None
@@ -365,7 +395,11 @@ def run_plan(proj, plan_id, ready_sha, autopilot, retry):
     run_tmp = DATA / "tmp" / f"{proj.name}-{plan_id}"
     shutil.rmtree(run_tmp, ignore_errors=True)
     run_tmp.mkdir(parents=True)
-    env = {**os.environ, "CLAUDE_RUNNER_HOME": str(HOME), "CLAUDE_RUNNER_DATA": str(DATA), "TMPDIR": str(run_tmp)}
+    env = {**os.environ, "CLAUDE_RUNNER_HOME": str(HOME), "CLAUDE_RUNNER_DATA": str(DATA), "TMPDIR": str(run_tmp),
+           # for bin/lane.py (the Windows lane), which runs as a verify command
+           "CLAUDE_RUNNER_PROJECT": proj.name, "CLAUDE_RUNNER_PROJECT_URL": proj.url,
+           "CLAUDE_RUNNER_BASE_BRANCH": proj.branch, "CLAUDE_RUNNER_PLAN": plan_id,
+           "CLAUDE_RUNNER_RUN_DIR": str(run_dir)}
     # A new go signal retries blocked and failed tasks (chat answered them); a resume after a pause or a
     # crash only continues. --force-clean: the work tree belongs to the runner, so leftovers are discarded.
     cmd = [sys.executable, str(autopilot), "run", str(tasks), "--force-clean",
@@ -388,7 +422,7 @@ def run_plan(proj, plan_id, ready_sha, autopilot, retry):
                 log(f"{proj.name}: {stopped_by}; stopping {plan_id}")
                 stop(proc)
                 break
-            proj.push_status({**status, "tasks": task_summary(run_dir)}, report)
+            proj.push_status({**status, "tasks": task_summary(run_dir), "lanes": lane_summary(run_dir)}, report)
     tasks_now = task_summary(run_dir)
     result = stopped_by or (outcome(tasks_now) if proc.returncode == 0 else "error")
     tampered = fingerprint(proj) != before
@@ -399,12 +433,16 @@ def run_plan(proj, plan_id, ready_sha, autopilot, retry):
     elif result == "error":
         status["message"] = (run_dir / "runner-output.log").read_text(errors="replace")[-3000:]
     status.update(state=result, exit_code=proc.returncode, finished=now(), tasks=tasks_now)
+    lanes = lane_summary(run_dir)
+    if lanes:
+        status["lanes"] = lanes
+        status["warnings"] += lane_warnings(lanes)
     if not tampered and not proj.publish_work(plan_id):
         status["warnings"].append(f"no branch autopilot/{plan_id} was created")
     proj.save_state(result=result)  # before evidence: a failure there must not leave the plan "running"
     if result in ("finished", "needs-you") and worktree.exists():
         try:
-            problem = capture_evidence(proj, plan_id, worktree, status, report, env)
+            problem = capture_evidence(proj, plan_id, worktree, status, report, env, run_dir)
             status["evidence"] = problem or f"evidence/{plan_id}"
         except Exception as e:  # noqa: BLE001 - evidence is best effort
             status["evidence"] = f"capture failed: {e}"
