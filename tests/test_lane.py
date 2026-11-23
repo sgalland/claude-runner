@@ -10,7 +10,6 @@ Run: python3 -m unittest discover -s tests
 import base64
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
