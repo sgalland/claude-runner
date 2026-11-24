@@ -38,6 +38,8 @@ AUTOPILOT_COMMIT = "76e34db2c030718818adc23dad8c65cefeab9b9c"  # reviewed 2026-1
 MIN_CLAUDE = (2, 1, 259)
 PLAN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 HOME = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HOME / "bin"))
+import screens  # noqa: E402  (changed-screen comparison)
 DATA = Path(os.environ.get("CLAUDE_RUNNER_DATA", Path.home() / ".local/share/claude-runner"))
 STATE = Path(os.environ.get("CLAUDE_RUNNER_STATE", Path.home() / ".local/state/claude-runner"))
 CONFIG = Path(os.environ.get("CLAUDE_RUNNER_CONFIG", Path.home() / ".config/claude-runner/config.toml"))
@@ -320,9 +322,54 @@ def outcome(tasks):
     return "finished" if states and states <= {"done"} else "stopped"
 
 
+def run_evidence_script(script, cwd, out, env):
+    """Runs evidence.sh OUT in cwd with a 20-minute limit, ending anything it leaves running. Returns its output."""
+    with tempfile.TemporaryFile() as output:
+        proc = subprocess.Popen(["bash", str(script), str(out)], cwd=cwd, stdout=output, stderr=subprocess.STDOUT,
+                                start_new_session=True, env=env)
+        note = b""
+        try:
+            proc.wait(timeout=1200)
+        except subprocess.TimeoutExpired:
+            note = b"\nevidence.sh ran over 20 minutes and was stopped\n"
+        finally:
+            try:  # also ends anything it left running in the background
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+        output.seek(0)
+        return output.read()[-20000:] + note, not note
+
+
+def base_screens(proj, worktree, script, env):
+    """The evidence of the plan's base commit, cached per commit under DATA/screens: the "before" for
+    changed-screen evidence. Taken in a work tree of its own (DATA/base), which keeps its build between runs."""
+    sha = git(worktree, "merge-base", "HEAD", f"origin/{proj.branch}")
+    root = DATA / "screens" / proj.name
+    cache = root / sha
+    if (cache / ".done").exists():
+        return cache, b"(before screens from the cache)\n"
+    base = DATA / "base" / proj.name
+    if (base / ".git").exists():
+        git(base, "checkout", "-q", "--force", "--detach", sha)
+        git(base, "clean", "-fdq")  # ignored build folders stay, so builds are incremental
+    else:
+        base.parent.mkdir(parents=True, exist_ok=True)
+        git(proj.work, "worktree", "add", "-q", "--force", "--detach", str(base), sha)
+    shutil.rmtree(cache, ignore_errors=True)
+    cache.mkdir(parents=True)
+    log, finished = run_evidence_script(script, base, cache, env)
+    if finished:
+        (cache / ".done").write_text(sha + "\n")
+    for old in sorted(root.iterdir(), key=lambda d: d.stat().st_mtime, reverse=True)[3:]:
+        shutil.rmtree(old, ignore_errors=True)
+    return (cache if finished else None), log
+
+
 def capture_evidence(proj, plan_id, worktree, status, report, env=None, run_dir=None):
     script = proj.remote_text(".runner/evidence.sh")  # from the control clone: a run cannot rewrite it
-    files = {"status.json": json.dumps(status, indent=2).encode() + b"\n"}
+    files = {}
     if report.exists():
         files["REPORT.md"] = report.read_bytes()
     lane_files = sorted((run_dir / "lanes").glob("windows-*")) if run_dir else []
@@ -340,23 +387,19 @@ def capture_evidence(proj, plan_id, worktree, status, report, env=None, run_dir=
             except subprocess.TimeoutExpired:
                 files["lane-evidence-log.txt"] = b"lane.py evidence ran over 45 minutes and was stopped\n"
         if script:
-            Path(tmp, "evidence.sh").write_text(script)
-            output = Path(tmp, "output.txt")
-            with open(output, "wb") as output_file:
-                proc = subprocess.Popen(["bash", str(Path(tmp, "evidence.sh")), str(out)], cwd=worktree,
-                                        stdout=output_file, stderr=subprocess.STDOUT, start_new_session=True,
-                                        env=env)
-                try:
-                    proc.wait(timeout=1200)
-                except subprocess.TimeoutExpired:
-                    files["evidence-timeout.txt"] = b"evidence.sh ran over 20 minutes and was stopped\n"
-                finally:
-                    try:  # also ends anything it left running in the background
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    proc.wait()
-            files["evidence-log.txt"] = output.read_bytes()[-20000:]
+            script_file = Path(tmp, "evidence.sh")
+            script_file.write_text(script)
+            files["evidence-log.txt"], _ = run_evidence_script(script_file, worktree, out, env)
+            if any(f.suffix.lower() == ".png" for f in out.iterdir()):
+                try:  # keep only the screens this run changed, with their "before" versions
+                    before, log = base_screens(proj, worktree, script_file, env)
+                    files["evidence-base-log.txt"] = log
+                    status["screens"] = screens.compare(before, out) if before else {
+                        "error": "evidence.sh did not finish on the base commit; all screens kept"}
+                except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+                    status["screens"] = {"error": f"no before screens ({e}); all screens kept"}
+                files["screens.json"] = json.dumps(status["screens"], indent=2).encode() + b"\n"
+        files["status.json"] = json.dumps(status, indent=2).encode() + b"\n"
         for f in sorted(out.iterdir()):
             if not f.is_file():
                 continue
