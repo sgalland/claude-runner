@@ -35,6 +35,8 @@ The runner pushes, never to main:
 | `runner/status` | `status.json` (state, tasks, heartbeat, warnings) and `REPORT.md`; a single commit, replaced on every update |
 | `evidence/<plan>` | Evidence files, the report and the final status; the newest 5 per project are kept |
 
+**Changed screens.** When `evidence.sh` writes PNG screenshots, the runner also runs it on the plan's base commit (in a work tree of its own under `~/.local/share/claude-runner/base/`, which keeps its build; the shots are cached per commit under `screens/`) and compares them by file name, pixel by pixel. Unchanged screens are left out of the evidence; changed ones are pushed with their before version as `before-<name>`, and `screens.json` (also `status.json` → `screens`) lists changed (with the share of pixels that differ), new, unchanged and removed screens. Other evidence files are pushed as before. For this to work, a project's screenshots need stable names and nothing run-specific on screen (commit hash, clock, random data), and the capture code belongs behind a build option that is on in debug builds (which the gate builds) and off in release builds.
+
 **What a run can and cannot touch.** Each project has two clones under `~/.local/share/claude-runner`. The control clone talks to GitHub and is the only place the runner reads control files, the evidence script and pushes from; the work clone fetches from the control clone, and the agents work in a work tree beside it. Git hooks are disabled for every runner git call, plan ids are restricted to letters, digits, `.`, `_` and `-` and must match `tasks.json`, and if a run changes the work clone's git config or hooks, or this repository, nothing is published. **On WSL the isolation stops at Linux files (accepted by the owner, 2026-11-23).** By default WSL mounts the Windows drive at `/mnt/c` and lets Linux programs run Windows programs (interop), so a worker running as `claude-runner` could read Windows files and run Windows commands with the owner's rights. The separate user still keeps workers out of the owner's Linux home folder, but on WSL the boundary is about that of running Claude Code yourself. Closing it would take a dedicated WSL distro with `automount` and `interop` turned off in its own `/etc/wsl.conf`; that was considered and declined. Keep credentials such as Kaggle tokens out of Windows folders you don't want workers to read.
 
 The remaining limit: agents run as the same Linux user as the runner, so an agent that deliberately edits files outside its work tree could still reach the control clone. The containment check and Claude Code's permission mode make that unlikely, not impossible.
@@ -67,6 +69,7 @@ python3 ~/Projects/claude-runner/bin/lane.py check --task manual --project NAME 
 | `bin/runner.py` | The runner: `poll` (one cycle) and `status` |
 | `bin/contain.py` | Containment check, run as a verify command after every task |
 | `bin/lane.py`, `windows/lane.ps1` | The Windows lane |
+| `bin/screens.py` | Changed-screen comparison (a small PNG reader) |
 | `install.sh` | Installs the config and the systemd timer |
 | `tests/` | `python3 -m unittest discover -s tests`: containment checks, and full poll cycles against a local bare repo with stand-ins for Claude and autopilot |
 | `trial/` | `run-trial.sh <trial>` runs one plan by hand; `sandbox/` passed on 2026-11-10 |

@@ -317,6 +317,57 @@ class RunnerTest(unittest.TestCase):
         files = sh(self.remote, "git", "ls-tree", "--name-only", "evidence/p1").split()
         self.assertFalse([f for f in files if "windows" in f])
 
+    def screens_script(self):
+        """evidence.sh that draws screens from the tree: work.txt exists only after the fake autopilot's commit."""
+        tool = Path(__file__).resolve().parent / "pngtool.py"
+        return textwrap.dedent(f"""\
+            out="$1"
+            echo run >> "$CLAUDE_RUNNER_DATA/evidence-runs-$([ -f work.txt ] && echo after || echo before).log"
+            python3 {tool} "$out/same.png" 10 10 10
+            if [ -f work.txt ]; then
+                python3 {tool} "$out/settings.png" 10 10 10 2 2
+                python3 {tool} "$out/new-panel.png" 50 60 70
+            else
+                python3 {tool} "$out/settings.png" 10 10 10
+                python3 {tool} "$out/old-panel.png" 50 60 70
+            fi
+            echo log text > "$out/notes.txt"
+            """)
+
+    def test_only_changed_screens_are_kept_with_their_before(self):
+        self.commit({".runner/evidence.sh": self.screens_script()})
+        self.plan("p1")
+        self.poll()
+        status = self.status()
+        self.assertEqual(status["screens"], {"changed": [{"name": "settings.png", "percent": 2.08}],
+                                             "new": ["new-panel.png"], "unchanged": ["same.png"],
+                                             "removed": ["old-panel.png"]})
+        files = sh(self.remote, "git", "ls-tree", "--name-only", "evidence/p1").split()
+        for name in ("settings.png", "before-settings.png", "new-panel.png", "notes.txt", "screens.json"):
+            self.assertIn(name, files)
+        self.assertNotIn("same.png", files)
+        self.assertNotIn("old-panel.png", files)
+
+    def test_before_screens_are_cached_per_base_commit(self):
+        self.commit({".runner/evidence.sh": self.screens_script()})
+        self.plan("p1")
+        self.poll()
+        self.commit({".runner/ready": "p1\n# again\n"})  # a retry: main moves, the plan's base does not
+        self.poll()
+        self.assertEqual(self.status()["screens"]["changed"][0]["name"], "settings.png")
+        self.assertEqual((runner.DATA / "evidence-runs-before.log").read_text().count("run"), 1,
+                         "the base commit's screens come from the cache the second time")
+        self.assertEqual((runner.DATA / "evidence-runs-after.log").read_text().count("run"), 2)
+
+    def test_screens_unavailable_keeps_all_screens(self):
+        tool = Path(__file__).resolve().parent / "pngtool.py"
+        script = f'[ -f work.txt ] || exit 0\npython3 {tool} "$1/only-after.png" 1 2 3\n'
+        self.commit({".runner/evidence.sh": script})
+        self.plan("p1")
+        self.poll()
+        self.assertEqual(self.status()["screens"]["new"], ["only-after.png"])
+        self.assertIn("only-after.png", sh(self.remote, "git", "ls-tree", "--name-only", "evidence/p1").split())
+
     def test_old_evidence_pruned(self):
         self.write_config(evidence_keep=2)
         for plan_id in ("p1", "p2", "p3"):
