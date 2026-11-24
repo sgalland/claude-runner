@@ -51,6 +51,12 @@ FAKE_AUTOPILOT = textwrap.dedent("""\
     subprocess.run(["git", "add", "-A"], cwd=wt, check=True)
     subprocess.run(["git", "commit", "-qm", "work", "--allow-empty"], cwd=wt, check=True, env=env)
     (run / "tmpdir.log").write_text(os.environ.get("TMPDIR", "unset"))
+    if plan.get("fake_lane"):  # what bin/lane.py would leave after a verify command
+        (run / "lanes").mkdir(exist_ok=True)
+        (run / "lanes" / "windows-T01.json").write_text(json.dumps(plan["fake_lane"]))
+        (run / "lane-env.log").write_text(" ".join(os.environ.get(k, "-") for k in (
+            "CLAUDE_RUNNER_PROJECT", "CLAUDE_RUNNER_PROJECT_URL", "CLAUDE_RUNNER_BASE_BRANCH", "CLAUDE_RUNNER_PLAN",
+            "CLAUDE_RUNNER_RUN_DIR")))
     save(plan.get("fake_status", "done"))
     sys.exit(plan.get("fake_exit", 0))
 """)
@@ -286,6 +292,30 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(used.parent, runner.DATA / "tmp")
         self.assertEqual(sh(self.remote, "git", "show", "evidence/p1:evidence-tmpdir.txt"), str(used))
         self.assertFalse(used.exists(), "the run's temp folder is removed afterwards")
+
+    def test_windows_lane_results_reach_status_and_evidence(self):
+        os.environ["RUNNER_LANE_POWERSHELL"] = "none"  # no Windows here: the evidence step reports "skipped"
+        self.addCleanup(os.environ.pop, "RUNNER_LANE_POWERSHELL", None)
+        self.plan("p1", fake_lane={"task": "T01", "status": "failed", "required": False, "message": "C2065"})
+        self.poll()
+        status = self.status()
+        self.assertEqual(status["lanes"]["T01"]["status"], "failed")
+        self.assertIn("Windows lane (advisory): T01 failed - C2065", status["warnings"])
+        self.assertEqual(status["state"], "finished", "an advisory lane does not change the outcome")
+        self.assertEqual(json.loads(sh(self.remote, "git", "show", "evidence/p1:lane-windows-T01.json"))["status"],
+                         "failed")
+        self.assertEqual(json.loads(sh(self.remote, "git", "show", "evidence/p1:windows-evidence.json"))["status"],
+                         "skipped")
+        run_dir = runner.DATA / "work" / self.name / ".autopilot" / "p1" / "run"
+        project, url, branch, plan_id, run = (run_dir / "lane-env.log").read_text().split()
+        self.assertEqual((project, url, branch, plan_id, Path(run)), (self.name, str(self.remote), "main", "p1", run_dir))
+
+    def test_no_lane_no_windows_evidence(self):
+        self.plan("p1")
+        self.poll()
+        self.assertNotIn("lanes", self.status())
+        files = sh(self.remote, "git", "ls-tree", "--name-only", "evidence/p1").split()
+        self.assertFalse([f for f in files if "windows" in f])
 
     def test_old_evidence_pruned(self):
         self.write_config(evidence_keep=2)
