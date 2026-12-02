@@ -15,6 +15,12 @@ bash ~/Projects/claude-runner/install.sh
 
 This writes `~/.config/claude-runner/config.toml` (the projects to poll) and a systemd user timer that runs `bin/runner.py poll` every 5 minutes. After `git pull`, run `install.sh` again. `install.sh --uninstall` removes the timer.
 
+## Which projects it polls
+
+Every repository the runner's GitHub token can reach, plus any listed in `config.toml`. The token's repository selection is the project list: to add a project, add its repository to the token; to drop one, remove it (or list it under `exclude = ["owner/name"]` in the config). The runner reads the token from its git credential store and asks GitHub for the list on every poll; if GitHub cannot be reached it uses the last list. It never polls its own repository. `runner.py projects` prints the list without polling; `discover = false` in the config turns this off.
+
+The first time it sees a repository without a `runner/status` branch, it pushes one with state `watching`, so a chat can tell that the runner can see the repository. A repository with no `.runner/` files costs one fetch per poll and nothing else.
+
 ## How a project talks to the runner
 
 Everything goes through the project's repo on GitHub. On its main branch, chat commits:
@@ -26,6 +32,7 @@ Everything goes through the project's repo on GitHub. On its main branch, chat c
 | `.runner/pause` | While present, nothing starts, and a running plan stops after saving its state; removing it resumes |
 | `.runner/cancel` | A plan id to drop, stopping it if it is running |
 | `.runner/evidence.sh` | Optional. Called as `bash evidence.sh OUT_DIR` in the work tree after a finished run; files it writes become evidence. The main branch's copy is used, so a run cannot change it |
+| `.runner/check` | A check job: each new commit to it runs it once, as `bash check OUT_DIR`, in a work tree of the branch's tip, with no agent and a 90-minute limit (`check_timeout_minutes`). Chat uses it for audits and other machine-side checks, then reads the result itself |
 
 The runner pushes, never to main:
 
@@ -34,6 +41,7 @@ The runner pushes, never to main:
 | `autopilot/<plan>` | The committed work, one commit per passing task |
 | `runner/status` | `status.json` (state, tasks, heartbeat, warnings) and `REPORT.md`; a single commit, replaced on every update |
 | `evidence/<plan>` | Evidence files, the report and the final status; the newest 5 per project are kept |
+| `runner/check` | The last check job: `check.json` (state, exit code, timings), `output.txt` (the last 200 KB) and `out-*` (files it wrote, up to 20 MB) |
 
 **Changed screens.** When `evidence.sh` writes PNG screenshots, the runner also runs it on the plan's base commit (in a work tree of its own under `~/.local/share/claude-runner/base/`, which keeps its build; the shots are cached per commit under `screens/`) and compares them by file name, pixel by pixel. Unchanged screens are left out of the evidence; changed ones are pushed with their before version as `before-<name>`, and `screens.json` (also `status.json` → `screens`) lists changed (with the share of pixels that differ), new, unchanged and removed screens. Other evidence files are pushed as before. For this to work, a project's screenshots need stable names and nothing run-specific on screen (commit hash, clock, random data), and the capture code belongs behind a build option that is on in debug builds (which the gate builds) and off in release builds.
 
