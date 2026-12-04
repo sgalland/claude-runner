@@ -3,6 +3,7 @@
 
   runner.py poll     one cycle over every project (the systemd timer runs this every 5 minutes)
   runner.py status   what the runner last did for each project
+  runner.py projects the projects it would poll (config, plus every repository the GitHub token reaches)
 
 Repo protocol, on each project's branch (see README.md):
   .autopilot/<plan>/SPEC.md, tasks.json   the plan, written by chat
@@ -10,7 +11,9 @@ Repo protocol, on each project's branch (see README.md):
   .runner/pause        while present: start nothing, and stop a running plan after saving its state
   .runner/cancel       a plan id: drop that plan (stop it if running)
   .runner/evidence.sh  optional: called as `bash evidence.sh OUT_DIR` in the work tree after a run
-The runner pushes autopilot/<plan> (work), runner/status (status.json, REPORT.md) and evidence/<plan>.
+  .runner/check        a check job: each new commit runs it once as `bash check OUT_DIR`, without an agent
+The runner pushes autopilot/<plan> (work), runner/status (status.json, REPORT.md), evidence/<plan> and
+runner/check (check.json, output.txt, out-*). A project it sees for the first time gets runner/status "watching".
 
 Two clones per project. The control clone talks to GitHub and is never touched by a run; the work clone
 fetches from the control clone, and autopilot's work tree lives beside it. Everything the runner reads,
@@ -30,6 +33,8 @@ import sys
 import tempfile
 import time
 import tomllib
+import urllib.parse
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -43,8 +48,11 @@ import screens  # noqa: E402  (changed-screen comparison)
 DATA = Path(os.environ.get("CLAUDE_RUNNER_DATA", Path.home() / ".local/share/claude-runner"))
 STATE = Path(os.environ.get("CLAUDE_RUNNER_STATE", Path.home() / ".local/state/claude-runner"))
 CONFIG = Path(os.environ.get("CLAUDE_RUNNER_CONFIG", Path.home() / ".config/claude-runner/config.toml"))
+CREDENTIALS = Path(os.environ.get("CLAUDE_RUNNER_CREDENTIALS", Path.home() / ".git-credentials"))
+GITHUB_API = os.environ.get("CLAUDE_RUNNER_GITHUB_API", "https://api.github.com")
 DEFAULTS = {"min_free_gb": 50, "max_total_usd": 15, "heartbeat_minutes": 3, "evidence_keep": 5,
-            "evidence_max_mb": 50, "claude_bin": "claude", "autopilot": "", "projects": []}
+            "evidence_max_mb": 50, "claude_bin": "claude", "autopilot": "", "projects": [],
+            "discover": True, "exclude": [], "check_timeout_minutes": 90}
 RESUMABLE = ("running", "paused", "refused")
 SAFE_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60"]
 GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_AUTHOR_NAME": "claude-runner", "GIT_AUTHOR_EMAIL": "claude-runner@localhost",
@@ -80,6 +88,78 @@ def load_config():
     if CONFIG.exists():
         conf.update(tomllib.loads(CONFIG.read_text()))
     return conf
+
+
+def repo_key(url):
+    """owner/name, lower case, for comparing repository URLs."""
+    parts = url.rstrip("/").removesuffix(".git").replace(":", "/").split("/")
+    return "/".join(parts[-2:]).lower()
+
+
+def github_token():
+    """The runner's GitHub token, from the git credential store it pushes with."""
+    try:
+        lines = CREDENTIALS.read_text().split()
+    except OSError:
+        return None
+    for line in lines:
+        u = urllib.parse.urlsplit(line)
+        if u.hostname == "github.com" and u.password:
+            return urllib.parse.unquote(u.password)
+    return None
+
+
+def note(text):
+    """Log a discovery problem once, not on every poll."""
+    path = STATE / "discovery-note.txt"
+    old = path.read_text() if path.exists() else ""
+    if text != old:
+        STATE.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        if text:
+            log(f"discovery: {text}")
+
+
+def discover():
+    """The repositories the runner's token can reach: the token's repository selection is the project list.
+    If GitHub cannot be asked, the last list is used."""
+    cache = STATE / "discovered.json"
+    token = github_token()
+    if not token:
+        note("no GitHub token in the git credential store; only the config's projects are polled")
+        return []
+    urls, url = [], f"{GITHUB_API}/user/repos?per_page=100"
+    try:
+        while url:
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}",
+                                                       "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=30) as reply:
+                urls += [r["html_url"] for r in json.loads(reply.read()) if not r.get("archived")]
+                links = re.findall(r'<([^>]+)>;\s*rel="next"', reply.headers.get("Link") or "")
+                url = links[0] if links else None
+    except (OSError, ValueError, KeyError) as e:  # urllib's errors are OSErrors
+        note(f"cannot list the token's repositories ({e}); using the last list")
+        try:
+            return json.loads(cache.read_text())
+        except (OSError, ValueError):
+            return []
+    note("")
+    STATE.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(sorted(urls)))
+    return sorted(urls)
+
+
+def projects(conf):
+    """The config's projects, then every repository the token reaches (unless excluded), never this runner's own."""
+    own = git(HOME, "remote", "get-url", "origin", check=False)
+    skip = {repo_key(u) for u in conf["exclude"]} | ({repo_key(own)} if own else set())
+    found = [dict(p) for p in conf["projects"]]
+    seen = {repo_key(p["url"]) for p in found}
+    for url in discover() if conf["discover"] else []:
+        if repo_key(url) not in seen | skip:
+            found.append({"url": url})
+            seen.add(repo_key(url))
+    return [p for p in found if repo_key(p["url"]) not in skip]
 
 
 def preflight(conf):
@@ -223,6 +303,23 @@ class Project:
         return text.split()[0], git(self.control_dir, "log", "-1", "--format=%H", f"origin/{self.branch}", "--",
                                     ".runner/ready")
 
+    def check_request(self):
+        """The check job's script and the last commit that touched it, or (None, None)."""
+        text = self.remote_text(".runner/check")
+        if text is None:
+            return None, None
+        return text, git(self.control_dir, "log", "-1", "--format=%H", f"origin/{self.branch}", "--", ".runner/check")
+
+    def announce(self):
+        """The first time this project is seen, tell its repo that the runner is watching it (unless it already
+        has a status from earlier runs)."""
+        if self.load_state().get("announced"):
+            return
+        if not git(self.control_dir, "rev-parse", "--verify", "-q", "refs/remotes/origin/runner/status", check=False):
+            self.push_status({"project": self.name, "state": "watching",
+                              "message": "claude-runner polls this repository; nothing has been signalled yet"})
+        self.save_state(announced=True)
+
     def control(self):
         try:
             self.fetch()
@@ -322,16 +419,17 @@ def outcome(tasks):
     return "finished" if states and states <= {"done"} else "stopped"
 
 
-def run_evidence_script(script, cwd, out, env):
-    """Runs evidence.sh OUT in cwd with a 20-minute limit, ending anything it leaves running. Returns its output."""
+def run_script(script, cwd, out, env, minutes, keep=20000):
+    """Runs `bash script OUT` in cwd with a time limit, ending anything it leaves running.
+    Returns (the last `keep` bytes of its output, exit code or None when it was stopped)."""
     with tempfile.TemporaryFile() as output:
         proc = subprocess.Popen(["bash", str(script), str(out)], cwd=cwd, stdout=output, stderr=subprocess.STDOUT,
                                 start_new_session=True, env=env)
-        note = b""
+        stopped = b""
         try:
-            proc.wait(timeout=1200)
+            proc.wait(timeout=minutes * 60)
         except subprocess.TimeoutExpired:
-            note = b"\nevidence.sh ran over 20 minutes and was stopped\n"
+            stopped = f"\n{Path(script).name} ran over {minutes:g} minutes and was stopped\n".encode()
         finally:
             try:  # also ends anything it left running in the background
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -339,7 +437,68 @@ def run_evidence_script(script, cwd, out, env):
                 pass
             proc.wait()
         output.seek(0)
-        return output.read()[-20000:] + note, not note
+        return output.read()[-keep:] + stopped, None if stopped else proc.returncode
+
+
+def run_evidence_script(script, cwd, out, env):
+    """evidence.sh with a 20-minute limit. Returns (output, whether it finished)."""
+    output, code = run_script(script, cwd, out, env, 20)
+    return output, code is not None
+
+
+def run_check(proj, script, sha):
+    """A check job: .runner/check from the branch's tip, run as `bash check OUT_DIR` in a work tree of that tip,
+    with no agent. Its output, exit code and the files it writes to OUT_DIR go to the runner/check branch.
+    Chat uses it to run audits and other commands on this machine and read the results itself."""
+    proj.save_state(check_sha=sha)  # recorded first: a check that crashes the runner does not run again
+    head = git(proj.work, "rev-parse", f"origin/{proj.branch}")
+    info = {"project": proj.name, "check_commit": sha, "commit": head, "state": "running", "started": now()}
+    try:
+        proj.push_files("runner/check", {"check.json": json.dumps(info, indent=2).encode() + b"\n"},
+                        "check job: running")
+    except (RuntimeError, subprocess.TimeoutExpired) as e:
+        log(f"{proj.name}: check status push failed: {e}")
+    try:
+        files, output, code, seconds = check_job(proj, script, head)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        files, output, code, seconds = {}, f"the check job could not run: {e}\n".encode(), None, 0
+        info["error"] = str(e)
+    state = "error" if "error" in info else "finished" if code is not None else "stopped"
+    info.update(state=state, exit_code=code, finished=now(), seconds=seconds)
+    files["check.json"] = json.dumps(info, indent=2).encode() + b"\n"
+    files["output.txt"] = output
+    proj.push_files("runner/check", files, f"check job: exit {code}")
+    log(f"{proj.name}: check job {sha[:7]} exit {code}")
+
+
+def check_job(proj, script, head):
+    tree = DATA / "check" / proj.name
+    if (tree / ".git").exists():
+        git(tree, "checkout", "-q", "--force", "--detach", head)
+        git(tree, "clean", "-fdq")  # ignored build folders stay between checks
+    else:
+        tree.parent.mkdir(parents=True, exist_ok=True)
+        git(proj.work, "worktree", "add", "-q", "--force", "--detach", str(tree), head)
+    run_tmp = DATA / "tmp" / f"{proj.name}-check"
+    shutil.rmtree(run_tmp, ignore_errors=True)
+    run_tmp.mkdir(parents=True)
+    env = {**os.environ, "CLAUDE_RUNNER_HOME": str(HOME), "CLAUDE_RUNNER_DATA": str(DATA), "TMPDIR": str(run_tmp),
+           "CLAUDE_RUNNER_PROJECT": proj.name, "CLAUDE_RUNNER_PROJECT_URL": proj.url,
+           "CLAUDE_RUNNER_BASE_BRANCH": proj.branch}
+    started = time.monotonic()
+    files = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, "check").write_text(script)
+        out = Path(tmp, "out")
+        out.mkdir()
+        output, code = run_script(Path(tmp, "check"), tree, out, env, proj.conf["check_timeout_minutes"],
+                                  keep=200_000)
+        limit = 20 * 1024**2
+        for f in sorted(out.iterdir()):
+            if f.is_file() and sum(len(v) for v in files.values()) + f.stat().st_size <= limit:
+                files[f"out-{f.name}"] = f.read_bytes()
+    shutil.rmtree(run_tmp, ignore_errors=True)
+    return files, output, code, int(time.monotonic() - started)
 
 
 def base_screens(proj, worktree, script, env):
@@ -499,6 +658,17 @@ def run_plan(proj, plan_id, ready_sha, autopilot, retry):
 
 def poll_project(proj, autopilot_fn):
     proj.sync()
+    proj.announce()
+    script, check_sha = proj.check_request()
+    if check_sha and check_sha != proj.load_state().get("check_sha"):
+        paused, _ = proj.control()
+        free = shutil.disk_usage(DATA).free / 1024**3
+        if paused:
+            pass  # waits until the pause is removed
+        elif free < proj.conf["min_free_gb"]:
+            log(f"{proj.name}: check job waits: only {free:.0f} GB free")
+        else:
+            run_check(proj, script, check_sha)
     plan_id, ready_sha = proj.ready()
     if not plan_id:
         return
@@ -550,7 +720,12 @@ def poll():
             return cached[0]
 
         failed = 0
-        for pconf in conf["projects"]:
+        try:
+            plist = projects(conf)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            log(f"discovery failed, polling the config's projects only: {e}")
+            plist = conf["projects"]
+        for pconf in plist:
             proj = Project(pconf, conf)
             try:
                 poll_project(proj, autopilot)
@@ -563,7 +738,7 @@ def poll():
 
 def show_status():
     conf = load_config()
-    for pconf in conf["projects"]:
+    for pconf in projects(conf):
         proj = Project(pconf, conf)
         st = proj.load_state()
         print(f"{proj.name}: {st.get('result', 'idle')} {st.get('plan', '')} (updated {st.get('updated', 'never')})")
@@ -575,6 +750,13 @@ def main(argv):
         return poll()
     if argv[1:] == ["status"]:
         return show_status()
+    if argv[1:] == ["projects"]:  # what would be polled, without polling
+        for pconf in projects(load_config()):
+            print(pconf["url"])
+        note_file = STATE / "discovery-note.txt"
+        if note_file.exists() and note_file.read_text():
+            print(f"(note: {note_file.read_text()})")
+        return 0
     print(__doc__)
     return 2
 

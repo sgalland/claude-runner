@@ -86,14 +86,16 @@ class RunnerTest(unittest.TestCase):
         (bin_dir / "autopilot.py").write_text(FAKE_AUTOPILOT)
         self.config = self.tmp / "config.toml"
         self.write_config()
-        self.saved = (runner.DATA, runner.STATE, runner.CONFIG, os.environ.get("ANTHROPIC_API_KEY"))
+        self.saved = (runner.DATA, runner.STATE, runner.CONFIG, os.environ.get("ANTHROPIC_API_KEY"),
+                      runner.CREDENTIALS, runner.GITHUB_API)
         runner.DATA, runner.STATE, runner.CONFIG = self.tmp / "data", self.tmp / "state", self.config
+        runner.CREDENTIALS = self.tmp / "no-credentials"  # never the machine's real token in tests
         os.environ.pop("ANTHROPIC_API_KEY", None)
         self.addCleanup(self.restore)
         self.name = runner.Project({"url": str(self.remote)}, runner.DEFAULTS).name
 
     def restore(self):
-        runner.DATA, runner.STATE, runner.CONFIG, key = self.saved
+        runner.DATA, runner.STATE, runner.CONFIG, key, runner.CREDENTIALS, runner.GITHUB_API = self.saved
         if key is not None:
             os.environ["ANTHROPIC_API_KEY"] = key
 
@@ -134,9 +136,69 @@ class RunnerTest(unittest.TestCase):
     def poll(self):
         return runner.poll()
 
-    def test_nothing_ready_does_nothing(self):
+    def test_nothing_ready_only_says_it_is_watching(self):
         self.assertEqual(self.poll(), 0)
-        self.assertEqual(self.branches(), ["main"])
+        self.assertEqual(self.branches(), ["main", "runner/status"])
+        self.assertEqual(self.status()["state"], "watching")
+        first = sh(self.remote, "git", "rev-parse", "runner/status")
+        self.poll()
+        self.assertEqual(sh(self.remote, "git", "rev-parse", "runner/status"), first, "announced only once")
+
+    def test_existing_status_is_not_replaced_by_watching(self):
+        self.plan("p1")
+        self.poll()
+        (runner.STATE / f"{self.name}.json").unlink()  # as on a new machine: no memory of earlier runs
+        self.commit({"README.md": "changed\n"}, remove=[".runner/ready"])
+        self.poll()
+        self.assertEqual(self.status()["state"], "finished")
+
+    def check_result(self):
+        return (json.loads(sh(self.remote, "git", "show", "runner/check:check.json")),
+                sh(self.remote, "git", "show", "runner/check:output.txt"))
+
+    def test_check_job_runs_once_per_commit_and_reports(self):
+        self.commit({".runner/check": 'echo "in $(basename "$PWD"), project $CLAUDE_RUNNER_PROJECT"\n'
+                                      'echo data > "$1/result.txt"\nexit 3\n'})
+        self.poll()
+        info, output = self.check_result()
+        self.assertEqual((info["state"], info["exit_code"]), ("finished", 3))
+        self.assertIn(f"project {self.name}", output)
+        self.assertEqual(sh(self.remote, "git", "show", "runner/check:out-result.txt"), "data")
+        self.assertEqual(info["commit"], sh(self.seed, "git", "rev-parse", "HEAD"))
+        first = sh(self.remote, "git", "rev-parse", "runner/check")
+        self.poll()
+        self.assertEqual(sh(self.remote, "git", "rev-parse", "runner/check"), first, "not run again")
+        self.commit({".runner/check": "echo second\n"})
+        self.poll()
+        info, output = self.check_result()
+        self.assertEqual((info["exit_code"], output.strip()), (0, "second"))
+
+    def test_check_job_is_stopped_at_its_time_limit(self):
+        self.write_config(check_timeout_minutes=0.02)
+        self.commit({".runner/check": "echo start\nsleep 30 &\nsleep 30\n"})
+        started = time.monotonic()
+        self.poll()
+        self.assertLess(time.monotonic() - started, 20)
+        info, output = self.check_result()
+        self.assertEqual((info["state"], info["exit_code"]), ("stopped", None))
+        self.assertIn("was stopped", output)
+        self.assertEqual(subprocess.run(["pgrep", "-f", "sleep 30"], capture_output=True).returncode, 1,
+                         "nothing left running")
+
+    def test_check_job_waits_while_paused(self):
+        self.commit({".runner/pause": "", ".runner/check": "echo hi\n"})
+        self.poll()
+        self.assertNotIn("runner/check", self.branches())
+        self.commit({}, remove=[".runner/pause"])
+        self.poll()
+        self.assertEqual(self.check_result()[0]["exit_code"], 0)
+
+    def test_check_job_comes_before_a_plan(self):
+        self.commit({".runner/check": "echo checked\n"})
+        self.plan("p1")
+        self.poll()
+        self.assertEqual(self.check_result()[1].strip(), "checked")
+        self.assertEqual(self.status()["state"], "finished")
 
     def test_ready_plan_runs_and_publishes(self):
         self.plan("p1")
