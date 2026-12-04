@@ -3,6 +3,7 @@
 A local HTTP server stands in for GitHub's API; the token comes from a credential file written by the test.
 """
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -23,8 +24,16 @@ class FakeGitHub(BaseHTTPRequestHandler):
     seen_auth = []
     fail = False
 
+    opted = set()  # full names with a .runner/ folder
+
     def do_GET(self):  # noqa: N802
         FakeGitHub.seen_auth.append(self.headers.get("Authorization"))
+        m = re.fullmatch(r"/repos/(.+)/contents/\.runner", self.path)
+        if m and not FakeGitHub.fail:
+            self.send_response(200 if m.group(1) in FakeGitHub.opted else 404)
+            self.end_headers()
+            self.wfile.write(b"[]")
+            return
         if FakeGitHub.fail or self.path not in FakeGitHub.pages:
             self.send_response(500)
             self.end_headers()
@@ -50,7 +59,7 @@ class DiscoveryTest(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        FakeGitHub.pages, FakeGitHub.seen_auth, FakeGitHub.fail = {}, [], False
+        FakeGitHub.pages, FakeGitHub.seen_auth, FakeGitHub.fail, FakeGitHub.opted = {}, [], False, set()
         self.saved = (runner.STATE, runner.DATA, runner.CREDENTIALS, runner.GITHUB_API)
         self.addCleanup(self.restore)
         runner.STATE, runner.DATA = self.tmp / "state", self.tmp / "data"
@@ -61,17 +70,23 @@ class DiscoveryTest(unittest.TestCase):
     def restore(self):
         runner.STATE, runner.DATA, runner.CREDENTIALS, runner.GITHUB_API = self.saved
 
-    def serve(self, *pages):
-        """pages: lists of repository URLs, one list per page."""
+    def serve(self, *pages, opted=None):
+        """pages: lists of repository URLs, one list per page. opted: those with a .runner/ folder (default all)."""
         paths = ["/user/repos?per_page=100"] + [f"/page{i}" for i in range(2, len(pages) + 1)]
         for i, urls in enumerate(pages):
-            repos = [{"html_url": u, "archived": u.endswith("-old")} for u in urls]
+            repos = [{"html_url": u, "full_name": runner.repo_key(u), "archived": u.endswith("-old")} for u in urls]
+            FakeGitHub.opted |= {r["full_name"] for r in repos if opted is None or r["html_url"] in opted}
             FakeGitHub.pages[paths[i]] = (repos, paths[i + 1] if i + 1 < len(pages) else None)
 
     def test_lists_every_page_with_the_token(self):
         self.serve(["https://github.com/sgalland/a"], ["https://github.com/sgalland/b", "https://github.com/sgalland/c-old"])
         self.assertEqual(runner.discover(), ["https://github.com/sgalland/a", "https://github.com/sgalland/b"])
         self.assertEqual(set(FakeGitHub.seen_auth), {"Bearer tok/en123"})
+
+    def test_only_repositories_with_a_runner_folder(self):
+        self.serve(["https://github.com/sgalland/project", "https://github.com/sgalland/public-notes"],
+                   opted=["https://github.com/sgalland/project"])
+        self.assertEqual(runner.discover(), ["https://github.com/sgalland/project"])
 
     def test_unreachable_github_uses_the_last_list(self):
         self.serve(["https://github.com/sgalland/a"])

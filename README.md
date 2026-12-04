@@ -17,7 +17,7 @@ This writes `~/.config/claude-runner/config.toml` (the projects to poll) and a s
 
 ## Which projects it polls
 
-Every repository the runner's GitHub token can reach, plus any listed in `config.toml`. The token's repository selection is the project list: to add a project, add its repository to the token; to drop one, remove it (or list it under `exclude = ["owner/name"]` in the config). The runner reads the token from its git credential store and asks GitHub for the list on every poll; if GitHub cannot be reached it uses the last list. It never polls its own repository. `runner.py projects` prints the list without polling; `discover = false` in the config turns this off.
+The ones listed in `config.toml`, plus every repository the runner's GitHub token can reach that has a `.runner/` folder on its default branch. GitHub's list for a token also includes every public repository it can merely read, so the folder is what opts a repository in. To add a project: commit anything under `.runner/` (chat does this when it bootstraps a project) and give the token access to the repository, which pushing needs anyway. To drop one: remove it from the token, or list it under `exclude = ["owner/name"]` in the config. The runner reads the token from its git credential store and asks GitHub for the list on every poll; if GitHub cannot be reached it uses the last list. It never polls its own repository. `runner.py projects --discover` prints the list without polling; `discover = false` in the config turns this off.
 
 The first time it sees a repository without a `runner/status` branch, it pushes one with state `watching`, so a chat can tell that the runner can see the repository. A repository with no `.runner/` files costs one fetch per poll and nothing else.
 
