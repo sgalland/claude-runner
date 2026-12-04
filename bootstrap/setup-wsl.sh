@@ -117,9 +117,10 @@ distro="${WSL_DISTRO_NAME:-}"
 if [ -n "$distro" ]; then
     cat <<EOT
 
-==> Last step, in PowerShell as administrator (keeps WSL running while you are away):
-    \$action = New-ScheduledTaskAction -Execute "wsl.exe" -Argument "-d $distro --exec sleep infinity"
-    \$trigger = New-ScheduledTaskTrigger -AtLogOn
+==> Last step, in PowerShell as administrator. It keeps WSL running while you are away, with no window
+    (conhost --headless), so there is no terminal to close by accident. Check later with: wsl -l -v
+    \$action = New-ScheduledTaskAction -Execute "conhost.exe" -Argument "--headless wsl.exe -d $distro --exec sleep infinity"
+    \$trigger = New-ScheduledTaskTrigger -AtLogOn -User \$env:USERNAME
     \$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName "WSL keep-alive" -Action \$action -Trigger \$trigger -Settings \$settings
     powercfg /change standby-timeout-ac 0
