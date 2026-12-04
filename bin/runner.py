@@ -3,7 +3,8 @@
 
   runner.py poll     one cycle over every project (the systemd timer runs this every 5 minutes)
   runner.py status   what the runner last did for each project
-  runner.py projects the projects it would poll (config, plus every repository the GitHub token reaches)
+  runner.py projects [--discover]   the projects it would poll: the config's, plus every repository the GitHub
+                     token reaches that has a .runner/ folder (--discover previews that even if the config turns it off)
 
 Repo protocol, on each project's branch (see README.md):
   .autopilot/<plan>/SPEC.md, tasks.json   the plan, written by chat
@@ -33,6 +34,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -120,9 +122,27 @@ def note(text):
             log(f"discovery: {text}")
 
 
+def github_get(url, token):
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}",
+                                               "Accept": "application/vnd.github+json"})
+    return urllib.request.urlopen(req, timeout=30)
+
+
+def opted_in(full_name, token):
+    """Whether a repository has a .runner/ folder on its default branch (a 404 means no)."""
+    try:
+        with github_get(f"{GITHUB_API}/repos/{full_name}/contents/.runner", token):
+            return True
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return False
+        raise
+
+
 def discover():
-    """The repositories the runner's token can reach: the token's repository selection is the project list.
-    If GitHub cannot be asked, the last list is used."""
+    """Repositories the runner's token can reach that opt in with a .runner/ folder. GitHub also lists every
+    public repository the token can merely read, so being listed alone is not enough. If GitHub cannot be
+    asked, the last list is used."""
     cache = STATE / "discovered.json"
     token = github_token()
     if not token:
@@ -130,13 +150,13 @@ def discover():
         return []
     urls, url = [], f"{GITHUB_API}/user/repos?per_page=100"
     try:
+        repos = []
         while url:
-            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}",
-                                                       "Accept": "application/vnd.github+json"})
-            with urllib.request.urlopen(req, timeout=30) as reply:
-                urls += [r["html_url"] for r in json.loads(reply.read()) if not r.get("archived")]
+            with github_get(url, token) as reply:
+                repos += [r for r in json.loads(reply.read()) if not r.get("archived")]
                 links = re.findall(r'<([^>]+)>;\s*rel="next"', reply.headers.get("Link") or "")
                 url = links[0] if links else None
+        urls = [r["html_url"] for r in repos if opted_in(r["full_name"], token)]
     except (OSError, ValueError, KeyError) as e:  # urllib's errors are OSErrors
         note(f"cannot list the token's repositories ({e}); using the last list")
         try:
@@ -750,8 +770,11 @@ def main(argv):
         return poll()
     if argv[1:] == ["status"]:
         return show_status()
-    if argv[1:] == ["projects"]:  # what would be polled, without polling
-        for pconf in projects(load_config()):
+    if argv[1:2] == ["projects"] and set(argv[2:]) <= {"--discover"}:  # what would be polled, without polling
+        conf = load_config()
+        if "--discover" in argv:  # preview discovery even while the config turns it off
+            conf["discover"] = True
+        for pconf in projects(conf):
             print(pconf["url"])
         note_file = STATE / "discovery-note.txt"
         if note_file.exists() and note_file.read_text():
