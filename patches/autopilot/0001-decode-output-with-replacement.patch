@@ -1,0 +1,48 @@
+Decode subprocess output with errors="replace" instead of strict UTF-8.
+
+Git diffs, git status/log and verify output can contain invalid UTF-8 (binary or deliberately
+invalid test data). Strict decoding raised UnicodeDecodeError in the review step after a task
+had passed its gate (celadon-lang issue #44). The decoded text only feeds prompts, logs and
+error messages; nothing decoded is written back to the repository.
+
+diff --git a/autopilot.py b/autopilot.py
+index 5efdc77..afc7d80 100755
+--- a/autopilot.py
++++ b/autopilot.py
+@@ -188,7 +188,7 @@ def child_env() -> dict:
+ 
+ def run(cmd, cwd, check=True, timeout=None, input_text=None, shell=False):
+     p = subprocess.run(
+-        cmd, cwd=str(cwd), input=input_text, capture_output=True, text=True,
++        cmd, cwd=str(cwd), input=input_text, capture_output=True, text=True, errors="replace",
+         timeout=timeout, shell=shell, executable="/bin/bash" if shell else None,
+         env=child_env(),
+     )
+@@ -261,7 +261,7 @@ class Herdr:
+         if not self.enabled:
+             return None
+         try:
+-            return subprocess.run([self.bin, *args], capture_output=True, text=True, timeout=10)
++            return subprocess.run([self.bin, *args], capture_output=True, text=True, errors="replace", timeout=10)
+         except Exception:  # noqa: BLE001  — herdr must never break the run
+             return None
+ 
+@@ -540,7 +540,8 @@ class Runner:
+         err_path = out_path.with_suffix(".stderr.txt")
+         with open(err_path, "w", encoding="utf-8") as err_f, open(out_path, "w", encoding="utf-8") as out_f:
+             proc = subprocess.Popen(cmd, cwd=str(self.wt), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+-                                    stderr=err_f, text=True, env=child_env(), start_new_session=True)
++                                    stderr=err_f, text=True, errors="replace", env=child_env(),
++                                    start_new_session=True)
+             timed_out = threading.Event()
+ 
+             def kill():
+@@ -577,7 +578,7 @@ class Runner:
+                         live_f.write(f"[{ts()}] {self.current} {msg}\n")
+             proc.wait()
+             timer.cancel()
+-        stderr = err_path.read_text(encoding="utf-8")
++        stderr = err_path.read_text(encoding="utf-8", errors="replace")
+         if timed_out.is_set():
+             return -1, lines, stderr + "\nTIMEOUT: worker exceeded its time limit"
+         return proc.returncode, lines, stderr

@@ -78,6 +78,7 @@ python3 ~/Projects/claude-runner/bin/lane.py check --task manual --project NAME 
 | `bin/contain.py` | Containment check, run as a verify command after every task |
 | `bin/lane.py`, `windows/lane.ps1` | The Windows lane |
 | `bin/screens.py` | Changed-screen comparison (a small PNG reader) |
+| `patches/autopilot/*.patch` | Fixes applied, in order, to the pinned claude-autopilot copy (`AUTOPILOT_COMMIT` in `bin/runner.py`); the runner re-applies them when they or the pin change. `0001` decodes subprocess output with replacement instead of strict UTF-8 (celadon-lang issue #44: invalid UTF-8 test data crashed the review step) |
 | `install.sh` | Installs the config and the systemd timer |
 | `tests/` | `python3 -m unittest discover -s tests`: containment checks, and full poll cycles against a local bare repo with stand-ins for Claude and autopilot |
 | `trial/` | `run-trial.sh <trial>` runs one plan by hand; `sandbox/` passed on 2026-11-10 |
