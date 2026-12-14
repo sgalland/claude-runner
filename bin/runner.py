@@ -41,7 +41,7 @@ from datetime import datetime
 from pathlib import Path
 
 AUTOPILOT_URL = "https://github.com/Timothy1102/claude-autopilot"
-AUTOPILOT_COMMIT = "76e34db2c030718818adc23dad8c65cefeab9b9c"  # reviewed 2026-11-09
+AUTOPILOT_COMMIT = "76e34db2c030718818adc23dad8c65cefeab9b9c"  # reviewed 2026-11-09; patched by patches/autopilot/
 MIN_CLAUDE = (2, 1, 259)
 PLAN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 HOME = Path(__file__).resolve().parent.parent
@@ -211,14 +211,26 @@ def preflight(conf):
 
 
 def ensure_autopilot(conf):
+    """autopilot at the pinned commit with this repository's patches/autopilot/*.patch applied in order.
+    A stamp records commit and patches; when either changes, the copy is reset and patched again."""
     if conf["autopilot"]:
         return Path(conf["autopilot"])
     repo = DATA / "autopilot"
+    patches = sorted((HOME / "patches" / "autopilot").glob("*.patch"))
+    stamp = hashlib.sha256(AUTOPILOT_COMMIT.encode() + b"".join(p.read_bytes() for p in patches)).hexdigest()
+    stamp_file = DATA / "autopilot.stamp"
     if not (repo / ".git").exists():
         git(DATA, "clone", "-q", AUTOPILOT_URL, str(repo))
-    if git(repo, "rev-parse", "HEAD") != AUTOPILOT_COMMIT:
-        git(repo, "fetch", "-q", "origin")
-        git(repo, "-c", "advice.detachedHead=false", "checkout", "-q", AUTOPILOT_COMMIT)
+    current = stamp_file.read_text().strip() if stamp_file.exists() else ""
+    if current != stamp or git(repo, "rev-parse", "HEAD") != AUTOPILOT_COMMIT:
+        stamp_file.unlink(missing_ok=True)
+        if git(repo, "cat-file", "-t", AUTOPILOT_COMMIT, check=False) != "commit":
+            git(repo, "fetch", "-q", "origin")
+        git(repo, "-c", "advice.detachedHead=false", "checkout", "-q", "--force", AUTOPILOT_COMMIT)
+        git(repo, "clean", "-fdq")
+        for patch in patches:
+            git(repo, "apply", str(patch))
+        stamp_file.write_text(stamp + "\n")
     return repo / "autopilot.py"
 
 
