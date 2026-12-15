@@ -45,6 +45,10 @@ FAKE_AUTOPILOT = textwrap.dedent("""\
         save("pending"); (run / "interrupted").write_text("yes"); sys.exit(130)
     if plan.get("fake_tamper"):
         subprocess.run(["git", "config", "remote.origin.push", "refs/heads/autopilot/x:refs/heads/main"], cwd=wt, check=True)
+    if plan.get("fake_pull_runner"):  # someone updates the runner's own repository while the plan runs
+        subprocess.run(["git", "pull", "-q", "--ff-only"], cwd=os.environ["CLAUDE_RUNNER_HOME"], check=True)
+    if plan.get("fake_edit_runner"):
+        (Path(os.environ["CLAUDE_RUNNER_HOME"]) / "f.txt").write_text("edited")
     (wt / "work.txt").write_text(pid + "\\n")
     env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     import os; env = {**os.environ, **env}
@@ -318,9 +322,47 @@ class RunnerTest(unittest.TestCase):
         self.poll()
         status = self.status()
         self.assertEqual(status["state"], "error")
-        self.assertIn("nothing was published", status["message"])
+        self.assertIn("Nothing was published", status["message"])
+        self.assertIn("the work clone's git config", status["message"])
         self.assertNotIn("autopilot/p1", self.branches())
         self.assertEqual(sh(self.remote, "git", "rev-parse", "main"), main_before)
+
+    def runner_repo(self):
+        """A stand-in for the runner's own repository: a clone of a remote that has one more commit to pull."""
+        origin, home, pusher = self.tmp / "runner-origin.git", self.tmp / "runner-home", self.tmp / "runner-pusher"
+        sh(self.tmp, "git", "init", "-q", "--bare", "-b", "main", str(origin))
+        sh(self.tmp, "git", "clone", "-q", str(origin), str(pusher))
+        (pusher / "f.txt").write_text("one")
+        sh(pusher, "git", "add", "-A")
+        sh(pusher, "git", "commit", "-qm", "one")
+        sh(pusher, "git", "push", "-q", "origin", "main")
+        sh(self.tmp, "git", "clone", "-q", str(origin), str(home))
+        (pusher / "f.txt").write_text("two")
+        sh(pusher, "git", "commit", "-qam", "two")
+        sh(pusher, "git", "push", "-q", "origin", "main")
+        saved = runner.HOME
+        runner.HOME = home
+        self.addCleanup(lambda: setattr(runner, "HOME", saved))
+        return home
+
+    def test_pulling_the_runner_during_a_run_does_not_block_publishing(self):
+        home = self.runner_repo()
+        self.plan("p1", fake_pull_runner=True)
+        self.poll()
+        status = self.status()
+        self.assertEqual(status["state"], "finished")
+        self.assertIn("autopilot/p1", self.branches())
+        self.assertTrue(any("updated during this run" in w for w in status["warnings"]))
+        self.assertEqual((home / "f.txt").read_text(), "two")
+
+    def test_editing_the_runner_during_a_run_is_named_and_blocks_publishing(self):
+        self.runner_repo()
+        self.plan("p1", fake_edit_runner=True)
+        self.poll()
+        status = self.status()
+        self.assertEqual(status["state"], "error")
+        self.assertIn("the files of the runner's repository", status["message"])
+        self.assertNotIn("autopilot/p1", self.branches())
 
     def test_blocked_task_needs_you_and_keeps_evidence(self):
         self.plan("p1", fake_status="blocked")

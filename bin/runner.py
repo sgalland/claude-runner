@@ -399,14 +399,49 @@ class Project:
             log(f"{self.name}: deleted old evidence/{name}")
 
 
+RUNNER_COMMIT = "the runner repository's commit"
+
+
 def fingerprint(proj):
-    """What a run must not change: the work clone's git config and hooks, and this repository."""
-    parts = []
-    for path in (proj.work / ".git" / "config", *sorted((proj.work / ".git" / "hooks").glob("*"))):
-        parts.append(path.name.encode() + (path.read_bytes() if path.is_file() else b""))
-    parts.append(git(HOME, "rev-parse", "HEAD", check=False).encode())
-    parts.append(git(HOME, "status", "--porcelain", check=False).encode())
-    return hashlib.sha256(b"\0".join(parts)).hexdigest()
+    """What a run must not change: the work clone's git config and hooks, and the runner's own repository."""
+    def digest(*chunks):
+        return hashlib.sha256(b"\0".join(chunks)).hexdigest()[:12]
+
+    git_dir = proj.work / ".git"
+    config = git_dir / "config"
+    hooks = [p.name.encode() + (p.read_bytes() if p.is_file() else b"") for p in sorted((git_dir / "hooks").glob("*"))]
+    return {"the work clone's git config": digest(config.read_bytes() if config.is_file() else b""),
+            "the work clone's git hooks": digest(*hooks),
+            "the files of the runner's repository": digest(git(HOME, "status", "--porcelain", check=False).encode()),
+            RUNNER_COMMIT: git(HOME, "rev-parse", "HEAD", check=False)}
+
+
+def runner_updated(old, new):
+    """True when the runner's repository moved forward to a commit that GitHub's main already has: an update
+    someone pulled while the plan ran. A local commit, a rewind or a switch to another history is not one."""
+    def ancestor(a, b):
+        p = subprocess.run(["git", *SAFE_GIT, "merge-base", "--is-ancestor", a, b], cwd=HOME, capture_output=True,
+                           env={**os.environ, **GIT_ENV})
+        return p.returncode == 0
+
+    return bool(old and new) and ancestor(old, new) and ancestor(new, "origin/main")
+
+
+def tamper_report(before, after):
+    """(changes, notes): what differs between two fingerprints, and what changed but is allowed.
+
+    This is a tripwire, not a security boundary: a worker runs as the same Linux user as the runner."""
+    changes, notes = [], []
+    for name, old in before.items():
+        new = after.get(name)
+        if new == old:
+            continue
+        if name == RUNNER_COMMIT and runner_updated(old, new):
+            notes.append(f"the runner was updated during this run ({old[:7]} to {new[:7]}); the run kept using "
+                         "the code it started with")
+        else:
+            changes.append(f"{name} ({old[:12] or 'none'} -> {(new or 'none')[:12]})")
+    return changes, notes
 
 
 def review_warnings(plan):
@@ -659,11 +694,13 @@ def run_plan(proj, plan_id, ready_sha, autopilot, retry):
             proj.push_status({**status, "tasks": task_summary(run_dir), "lanes": lane_summary(run_dir)}, report)
     tasks_now = task_summary(run_dir)
     result = stopped_by or (outcome(tasks_now) if proc.returncode == 0 else "error")
-    tampered = fingerprint(proj) != before
+    changes, notes = tamper_report(before, fingerprint(proj))
+    status["warnings"] += notes
+    tampered = bool(changes)
     if tampered:
         result = "error"
-        status["message"] = ("the run changed the work clone's git config or hooks, or this runner's repository; "
-                             "nothing was published. Inspect the work clone before running again.")
+        status["message"] = (f"the run changed {'; '.join(changes)}. Nothing was published. Inspect the work "
+                             "clone and the runner's repository before running again.")
     elif result == "error":
         status["message"] = (run_dir / "runner-output.log").read_text(errors="replace")[-3000:]
     status.update(state=result, exit_code=proc.returncode, finished=now(), tasks=tasks_now)
