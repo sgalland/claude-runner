@@ -22,6 +22,10 @@ $started = Get-Date
 $env:GIT_TERMINAL_PROMPT = '0'
 $env:GCM_INTERACTIVE = 'never'
 $onWindows = $env:OS -eq 'Windows_NT'
+if ($onWindows) {
+    # WSL hands Windows programs the PATH from when WSL started; read the current one instead.
+    $env:Path = ([Environment]::GetEnvironmentVariable('Path','Machine'), [Environment]::GetEnvironmentVariable('Path','User') | Where-Object { $_ }) -join ';'
+}
 
 function Finish {
     $result.seconds = [int]((Get-Date) - $started).TotalSeconds
