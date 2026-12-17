@@ -113,13 +113,18 @@ function Save-Build([string]$pending) {
     $builds = @(Get-ChildItem -LiteralPath $dir -Directory | Where-Object { $_.Name -notin @('latest', 'pending') } | Sort-Object Name -Descending)
     $keep = [Math]::Max(1, $KeepBuilds)
     $total = 0
+    $inUse = @()
     for ($i = 0; $i -lt $builds.Count; $i++) {
         $size = (Get-ChildItem -LiteralPath $builds[$i].FullName -Recurse -File | Measure-Object Length -Sum).Sum
         $total += [double]$size
         if ($i -ge $keep -or ($i -gt 0 -and $total -gt $MaxBuildsGB * 1GB)) {
-            Remove-Item -LiteralPath $builds[$i].FullName -Recurse -Force
+            # An old build can't be deleted while someone is running its celadon.exe. The lane itself passed, so
+            # keep going: remove what can be removed and say which folder stayed (the next lane tries again).
+            Remove-Item -LiteralPath $builds[$i].FullName -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $builds[$i].FullName) { $inUse += $builds[$i].Name }
         }
     }
+    if ($inUse.Count -gt 0) { $result.message = "old build(s) still in use, not fully deleted: $($inUse -join ', ')" }
     $result.build = $dest
     $result.build_latest = $latest
 }
