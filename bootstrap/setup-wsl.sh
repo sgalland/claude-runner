@@ -11,7 +11,10 @@
 # and a GitHub token. The script asks for the token and tells you when to log in, then stops; run it again after.
 set -euo pipefail
 
-RUNNER_URL=https://github.com/sgalland/claude-runner
+# Where the runner user clones the runner from: this checkout's own origin (so a fork installs itself), or
+# RUNNER_URL from the environment.
+RUNNER_URL="${RUNNER_URL:-$(git -C "$(dirname "$0")/.." remote get-url origin 2>/dev/null || true)}"
+[ -n "$RUNNER_URL" ] || { echo "STOPPED: this checkout has no 'origin' remote; set RUNNER_URL to the runner's git URL." >&2; exit 1; }
 USER_NAME=claude-runner GIT_NAME=claude-runner GIT_EMAIL=claude-runner@users.noreply.github.com
 DRY=0 EXTRA_PKGS="" PIP_TOOLS="" PROJECTS=()
 while [ $# -gt 0 ]; do

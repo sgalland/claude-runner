@@ -1,7 +1,7 @@
 # Windows lane for claude-runner (Windows PowerShell 5.1). bin/lane.py runs this through WSL interop with
 # -EncodedCommand, after setting these variables ahead of this text:
 #   $Mode            'check' or 'evidence'
-#   $Project         folder name for this project, e.g. sgalland-runner-sandbox
+#   $Project         folder name for this project, e.g. my-org-my-repo
 #   $Url             the project's GitHub URL; Windows git's own login is used
 #   $Base            the commit the patch applies to (it is on GitHub)
 #   $Task            task id, used in file names
@@ -118,7 +118,7 @@ function Save-Build([string]$pending) {
         $size = (Get-ChildItem -LiteralPath $builds[$i].FullName -Recurse -File | Measure-Object Length -Sum).Sum
         $total += [double]$size
         if ($i -ge $keep -or ($i -gt 0 -and $total -gt $MaxBuildsGB * 1GB)) {
-            # An old build can't be deleted while someone is running its celadon.exe. The lane itself passed, so
+            # An old build can't be deleted while someone is running its program. The lane itself passed, so
             # keep going: remove what can be removed and say which folder stayed (the next lane tries again).
             Remove-Item -LiteralPath $builds[$i].FullName -Recurse -Force -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $builds[$i].FullName) { $inUse += $builds[$i].Name }
