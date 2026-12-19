@@ -28,14 +28,17 @@ unit_escape() { printf '%s' "$1" | sed 's/%/%%/g; s/"/\\"/g'; }
 mkdir -p "$(dirname "$config")" "$units"
 if [ ! -f "$config" ]; then
     cat > "$config" <<'EOF'
-# claude-runner settings. Projects are polled in this order; one plan runs at a time.
+# claude-runner settings (every key is explained in the README's configuration table). One plan runs at a time.
 min_free_gb = 50      # refuse to start below this much free disk
-max_total_usd = 15    # autopilot's usage estimate per run; a brake, not a bill
+max_total_usd = 15    # autopilot's usage estimate per signal; a brake, not a bill
 heartbeat_minutes = 3 # status push and pause/cancel check while a plan runs
 evidence_keep = 5     # evidence branches kept per project
 
-[[projects]]
-url = "https://github.com/sgalland/runner-sandbox"
+# The runner polls every repository its GitHub token can reach that has a .runner/ folder on its default
+# branch. To list one explicitly (or to use another branch), add:
+# [[projects]]
+# url = "https://github.com/OWNER/REPO"
+# branch = "main"
 EOF
     echo "Wrote $config"
 fi
@@ -66,8 +69,11 @@ systemctl --user daemon-reload
 systemctl --user enable --now claude-runner.timer
 
 echo "Checking that the service can reach GitHub with your credentials..."
-url="$(python3 -c "import tomllib,sys; c=tomllib.load(open(sys.argv[1],'rb')); print(c['projects'][0]['url'])" "$config")"
-if systemd-run --user --wait --collect --pipe --quiet -p "Environment=PATH=$service_path" \
+url="$(python3 -c "import tomllib,sys; p=tomllib.load(open(sys.argv[1],'rb')).get('projects') or []; print(p[0]['url'] if p else '')" "$config")"
+if [ -z "$url" ]; then
+    echo "  skipped: no project is listed in $config. The runner will poll the repositories your GitHub token"
+    echo "  reaches that have a .runner/ folder (see the README), so the token must be in your git credential store."
+elif systemd-run --user --wait --collect --pipe --quiet -p "Environment=PATH=$service_path" \
     git ls-remote --heads "$url" >/dev/null 2>&1; then
     echo "  ok: $url"
 else
