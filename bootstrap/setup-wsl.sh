@@ -81,7 +81,7 @@ say "GitHub token for $USER_NAME"
 if [ "$DRY" = 0 ] && sudo -u "$USER_NAME" -H grep -qs github.com "/home/$USER_NAME/.git-credentials"; then
     echo "already stored"
 else
-    echo "Create a fine-grained token with 'Contents: Read and write' on the runner repo and every project repo."
+    echo "Create a fine-grained token with 'Contents: Read and write' on every project repo (not on the runner's own repo). Set Contents yourself: GitHub's form defaults it to No access."
     if [ "$DRY" = 1 ]; then echo "+ (would prompt for the token)"; else
         read -rsp "Token (not shown; leave empty to skip): " token; echo
         if [ -n "$token" ]; then
