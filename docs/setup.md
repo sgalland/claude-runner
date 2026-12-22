@@ -11,7 +11,7 @@ bash ~/Projects/claude-runner/bootstrap/setup-wsl.sh --project https://github.co
     --pip "any-pinned-tools==1.2.3" --packages "<apt packages the project needs>"
 ```
 
-It installs packages, creates the `claude-runner` user, installs Claude Code for it, stores a GitHub token you type in (never echoed), checks the Claude login, installs the runner (cloned from this checkout's `origin`, or from `RUNNER_URL` if you set it) and adds each `--project` to the config. Two steps are yours: the Claude login (`claude`, then `/login`, as the runner user; the script tells you and stops, then run it again) and the token. `--dry-run` shows what it would do. It has been tested only as a dry run so far; the first real run on a clean machine is its test.
+It installs packages, creates the `claude-runner` user, installs Claude Code for it, stores a GitHub token you type in (never echoed), checks the Claude login, installs the runner (cloned from this checkout's `origin`, or from `RUNNER_URL` if you set it) and adds each `--project` to the config. Two steps are yours: the Claude login (`claude`, then `/login`, as the runner user; the script tells you and stops, then run it again) and the token. `--dry-run` shows what it would do. It has been run end to end on a clean Ubuntu Server 26.04 install (a plain machine, not WSL), where it also ran a small plan to completion.
 
 ### Keeping WSL awake
 
@@ -31,7 +31,7 @@ Agents then cannot read your own files (SSH keys, browser and other credentials)
    sudo machinectl shell claude-runner@
    ```
 3. In that shell, install Claude Code for this user and log in with your subscription: run `claude` and use `/login`.
-4. Create a fine-grained GitHub token with *Contents: Read and write* on the repositories the runner should work on, and store it for this user only:
+4. Create a fine-grained GitHub token with *Contents: Read and write* on the repositories the runner should work on, and store it for this user only. Set *Contents* yourself: GitHub's form leaves it at "No access", and a token without it gets `403 Write access to repository not granted`. Leave this repository out; the runner never changes it. A `401` means the token text itself was rejected (a bad paste), which is a different problem:
    ```
    git config --global credential.helper store
    git config --global user.name claude-runner

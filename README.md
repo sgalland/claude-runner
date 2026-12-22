@@ -23,7 +23,7 @@ bash ~/Projects/claude-runner/install.sh
 
 `install.sh` writes `~/.config/claude-runner/config.toml` and a systemd user timer that runs `bin/runner.py poll` every 5 minutes. After a `git pull`, run it again. `install.sh --uninstall` removes the timer.
 
-Then give the runner a GitHub token in your git credential store, with *Contents: Read and write* on the project repositories:
+Then give the runner a GitHub token in your git credential store, with *Contents: Read and write* on the project repositories (set it explicitly, because GitHub's form defaults it to "No access"):
 
 ```
 git config --global credential.helper store
